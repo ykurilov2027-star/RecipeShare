@@ -17,4 +17,6 @@ public class Recipe
     public int CategoryId { get; set; }
 
     public Category? Category { get; set; }
+
+    public ICollection<Registration> Registrations { get; set; } = new List<Registration>();
 }
