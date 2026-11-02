@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="RecipeShare.csproj" />
+  <Project Path="RecipeShare.Tests/RecipeShare.Tests.csproj" />
+</Solution>

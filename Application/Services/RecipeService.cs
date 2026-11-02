@@ -45,7 +45,7 @@ public sealed class RecipeService(IRecipeRepository recipeRepository)
     {
         ValidateRegistrationRequest(request);
 
-        var email = request.AttendeeEmail.Trim();
+        var email = request.AttendeeEmail.Trim().ToLowerInvariant();
         if (await recipeRepository.RegistrationExistsAsync(recipeId, email, cancellationToken))
         {
             throw new ConflictException("This email is already registered for the recipe.");

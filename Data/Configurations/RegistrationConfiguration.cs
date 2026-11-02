@@ -18,7 +18,6 @@ public sealed class RegistrationConfiguration : IEntityTypeConfiguration<Registr
 
         builder.Property(registration => registration.AttendeeEmail)
             .HasMaxLength(320)
-            .UseCollation("NOCASE")
             .IsRequired();
 
         builder.Property(registration => registration.Status)

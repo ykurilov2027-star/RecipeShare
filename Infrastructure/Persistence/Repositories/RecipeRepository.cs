@@ -187,7 +187,7 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         {
             RecipeId = recipeId,
             AttendeeName = request.AttendeeName.Trim(),
-            AttendeeEmail = request.AttendeeEmail.Trim(),
+            AttendeeEmail = request.AttendeeEmail.Trim().ToLowerInvariant(),
             Status = RegistrationStatus.Pending,
             RegisteredAt = DateTimeOffset.UtcNow
         };
