@@ -10,16 +10,19 @@ namespace RecipeShare.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AlterColumn<string>(
-                name: "AttendeeEmail",
-                table: "Registrations",
-                type: "TEXT",
-                maxLength: 320,
-                nullable: false,
-                collation: "NOCASE",
-                oldClrType: typeof(string),
-                oldType: "TEXT",
-                oldMaxLength: 320);
+            if (!migrationBuilder.ActiveProvider.Contains("Npgsql", StringComparison.Ordinal))
+            {
+                migrationBuilder.AlterColumn<string>(
+                    name: "AttendeeEmail",
+                    table: "Registrations",
+                    type: "TEXT",
+                    maxLength: 320,
+                    nullable: false,
+                    collation: "NOCASE",
+                    oldClrType: typeof(string),
+                    oldType: "TEXT",
+                    oldMaxLength: 320);
+            }
 
             migrationBuilder.CreateIndex(
                 name: "IX_Registrations_RecipeId_AttendeeEmail",
@@ -35,16 +38,19 @@ namespace RecipeShare.Migrations
                 name: "IX_Registrations_RecipeId_AttendeeEmail",
                 table: "Registrations");
 
-            migrationBuilder.AlterColumn<string>(
-                name: "AttendeeEmail",
-                table: "Registrations",
-                type: "TEXT",
-                maxLength: 320,
-                nullable: false,
-                oldClrType: typeof(string),
-                oldType: "TEXT",
-                oldMaxLength: 320,
-                oldCollation: "NOCASE");
+            if (!migrationBuilder.ActiveProvider.Contains("Npgsql", StringComparison.Ordinal))
+            {
+                migrationBuilder.AlterColumn<string>(
+                    name: "AttendeeEmail",
+                    table: "Registrations",
+                    type: "TEXT",
+                    maxLength: 320,
+                    nullable: false,
+                    oldClrType: typeof(string),
+                    oldType: "TEXT",
+                    oldMaxLength: 320,
+                    oldCollation: "NOCASE");
+            }
         }
     }
 }

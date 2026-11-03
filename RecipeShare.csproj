@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <UserSecretsId>RecipeShare-9c370f65-b139-449e-b8a7-2342056f9405</UserSecretsId>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
@@ -10,6 +11,8 @@
 
   <ItemGroup>
     <Compile Remove="RecipeShare.Tests/**/*.cs" />
+    <Content Remove="RecipeShare.Tests/**" />
+    <None Remove="RecipeShare.Tests/**" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.12">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>

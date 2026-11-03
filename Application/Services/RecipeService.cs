@@ -1,91 +1,163 @@
-using RecipeShare.Application.DTOs;
+using Microsoft.AspNetCore.Http;
 using RecipeShare.Application.Interfaces;
+using RecipeShare.Application.DTOs;
 using RecipeShare.Domain.Exceptions;
-using EmailAddressAttribute = System.ComponentModel.DataAnnotations.EmailAddressAttribute;
 
 namespace RecipeShare.Application.Services;
 
-public sealed class RecipeService(IRecipeRepository recipeRepository)
+public sealed class RecipeService(
+    IRecipeRepository recipeRepository,
+    ICoverImageStorage coverImageStorage,
+    CoverImageUploadValidator coverImageUploadValidator)
 {
+    public Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken cancellationToken) =>
+        recipeRepository.GetCategoriesAsync(cancellationToken);
+
+    public async Task UploadCoverImageAsync(
+        int recipeId,
+        int authorId,
+        IFormFile file,
+        CancellationToken cancellationToken)
+    {
+        await coverImageUploadValidator.ValidateAsync(file, cancellationToken);
+        var storedPath = await coverImageStorage.SaveAsync(file, cancellationToken);
+        (bool Updated, string? PreviousPath) update;
+
+        try
+        {
+            update = await recipeRepository.UpdateCoverImagePathAsync(
+                recipeId,
+                authorId,
+                storedPath,
+                cancellationToken);
+            if (!update.Updated)
+            {
+                throw new NotFoundException($"Recipe {recipeId} was not found.");
+            }
+        }
+        catch (Exception updateException)
+        {
+            try
+            {
+                await coverImageStorage.DeleteAsync(storedPath, CancellationToken.None);
+            }
+            catch (Exception cleanupException)
+            {
+                throw new AggregateException(
+                    "Updating the recipe cover failed and the uploaded file could not be removed.",
+                    updateException,
+                    cleanupException);
+            }
+
+            throw;
+        }
+
+        if (update.PreviousPath is not null)
+        {
+            await coverImageStorage.DeleteAsync(update.PreviousPath, CancellationToken.None);
+        }
+    }
+
+    public Task<string?> GetCoverImagePathAsync(int recipeId, CancellationToken cancellationToken) =>
+        recipeRepository.GetCoverImagePathAsync(recipeId, cancellationToken);
+
     public Task<PagedResult<RecipeDto>> GetPagedAsync(
         RecipeQueryParameters parameters,
+        int? currentUserId,
+        int? authorId,
+        int? favoritedByUserId,
         CancellationToken cancellationToken) =>
-        recipeRepository.GetPagedAsync(parameters, cancellationToken);
+        recipeRepository.GetPagedAsync(
+            parameters,
+            currentUserId,
+            authorId,
+            favoritedByUserId,
+            cancellationToken);
 
-    public async Task<RecipeDetailDto> GetByIdAsync(int id, CancellationToken cancellationToken) =>
-        await recipeRepository.GetByIdAsync(id, cancellationToken)
+    public async Task<RecipeDetailDto> GetByIdAsync(
+        int id,
+        int? currentUserId,
+        CancellationToken cancellationToken) =>
+        await recipeRepository.GetByIdAsync(id, currentUserId, cancellationToken)
         ?? throw new NotFoundException($"Recipe {id} was not found.");
 
     public async Task<RecipeDto> CreateRecipeAsync(
         CreateRecipeRequest request,
+        int authorId,
         CancellationToken cancellationToken)
     {
-        ValidateRecipeRequest(request);
-        return await recipeRepository.AddRecipeAsync(request, cancellationToken)
+        ValidateRecipeRequest(
+            request.Title,
+            request.Description,
+            request.Ingredients,
+            request.Instructions,
+            request.CookingTimeInMinutes,
+            request.CategoryId);
+        return await recipeRepository.AddRecipeAsync(request, authorId, cancellationToken)
             ?? throw new NotFoundException($"Category {request.CategoryId} was not found.");
     }
 
-    public async Task<IReadOnlyList<RegistrationDto>> GetRegistrationsAsync(
+    public async Task<RecipeDto> UpdateRecipeAsync(
         int recipeId,
-        CancellationToken cancellationToken) =>
-        await recipeRepository.GetRegistrationsAsync(recipeId, cancellationToken)
-        ?? throw new NotFoundException($"Recipe {recipeId} was not found.");
-
-    public async Task<RegistrationDto> GetRegistrationByIdAsync(
-        int recipeId,
-        int registrationId,
-        CancellationToken cancellationToken) =>
-        await recipeRepository.GetRegistrationByIdAsync(recipeId, registrationId, cancellationToken)
-        ?? throw new NotFoundException($"Registration {registrationId} was not found for recipe {recipeId}.");
-
-    public async Task<RegistrationDto> AddRegistrationAsync(
-        int recipeId,
-        CreateRegistrationRequest request,
+        int authorId,
+        UpdateRecipeRequest request,
         CancellationToken cancellationToken)
     {
-        ValidateRegistrationRequest(request);
-
-        var email = request.AttendeeEmail.Trim().ToLowerInvariant();
-        if (await recipeRepository.RegistrationExistsAsync(recipeId, email, cancellationToken))
-        {
-            throw new ConflictException("This email is already registered for the recipe.");
-        }
-
-        return await recipeRepository.AddRegistrationAsync(recipeId, request, cancellationToken)
-            ?? throw new NotFoundException($"Recipe {recipeId} was not found.");
+        ValidateRecipeRequest(
+            request.Title,
+            request.Description,
+            request.Ingredients,
+            request.Instructions,
+            request.CookingTimeInMinutes,
+            request.CategoryId);
+        return await recipeRepository.UpdateRecipeAsync(
+            recipeId,
+            authorId,
+            request,
+            cancellationToken)
+            ?? throw new NotFoundException(
+                $"Recipe {recipeId} or category {request.CategoryId} was not found.");
     }
 
-    private static void ValidateRecipeRequest(CreateRecipeRequest request)
+    public async Task SetFavoriteAsync(
+        int recipeId,
+        int userId,
+        bool isFavorite,
+        CancellationToken cancellationToken)
     {
-        var errors = new Dictionary<string, string[]>();
-        AddRequiredError(errors, nameof(request.Title), request.Title);
-        AddRequiredError(errors, nameof(request.Description), request.Description);
-        AddRequiredError(errors, nameof(request.Ingredients), request.Ingredients);
-        AddRequiredError(errors, nameof(request.Instructions), request.Instructions);
-
-        if (request.CookingTimeInMinutes is < 1 or > 1440)
+        if (!await recipeRepository.SetFavoriteAsync(
+            recipeId,
+            userId,
+            isFavorite,
+            cancellationToken))
         {
-            errors[nameof(request.CookingTimeInMinutes)] = ["Cooking time must be between 1 and 1440 minutes."];
+            throw new NotFoundException($"Recipe {recipeId} was not found.");
         }
-
-        if (request.CategoryId < 1)
-        {
-            errors[nameof(request.CategoryId)] = ["Category ID must be positive."];
-        }
-
-        ThrowIfInvalid(errors);
     }
 
-    private static void ValidateRegistrationRequest(CreateRegistrationRequest request)
+    private static void ValidateRecipeRequest(
+        string title,
+        string description,
+        string ingredients,
+        string instructions,
+        int cookingTimeInMinutes,
+        int categoryId)
     {
         var errors = new Dictionary<string, string[]>();
-        AddRequiredError(errors, nameof(request.AttendeeName), request.AttendeeName);
-        AddRequiredError(errors, nameof(request.AttendeeEmail), request.AttendeeEmail);
+        AddRequiredError(errors, nameof(CreateRecipeRequest.Title), title);
+        AddRequiredError(errors, nameof(CreateRecipeRequest.Description), description);
+        AddRequiredError(errors, nameof(CreateRecipeRequest.Ingredients), ingredients);
+        AddRequiredError(errors, nameof(CreateRecipeRequest.Instructions), instructions);
 
-        if (!string.IsNullOrWhiteSpace(request.AttendeeEmail) &&
-            !new EmailAddressAttribute().IsValid(request.AttendeeEmail))
+        if (cookingTimeInMinutes is < 1 or > 1440)
         {
-            errors[nameof(request.AttendeeEmail)] = ["A valid email address is required."];
+            errors[nameof(CreateRecipeRequest.CookingTimeInMinutes)] =
+                ["Cooking time must be between 1 and 1440 minutes."];
+        }
+
+        if (categoryId < 1)
+        {
+            errors[nameof(CreateRecipeRequest.CategoryId)] = ["Category ID must be positive."];
         }
 
         ThrowIfInvalid(errors);

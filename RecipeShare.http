@@ -1,0 +1,21 @@
+@baseUrl = http://localhost:5095
+@recipeId = 1
+
+### Update a recipe
+PUT {{baseUrl}}/api/recipes/{{recipeId}}
+Content-Type: application/json
+
+{
+  "title": "Herb roasted vegetables",
+  "description": "A simple seasonal side dish.",
+  "ingredients": "Carrots, potatoes, olive oil, fresh herbs",
+  "instructions": "Season the vegetables and roast until tender.",
+  "cookingTimeInMinutes": 45,
+  "categoryId": 1
+}
+
+### Get current account
+GET {{baseUrl}}/api/registrations/me
+
+### Get recipes
+GET {{baseUrl}}/api/recipes

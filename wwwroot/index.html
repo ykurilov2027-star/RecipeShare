@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f5ef">
+  <meta name="description" content="Знаходьте рецепти, зберігайте улюблене та діліться кулінарним натхненням у RecipeShare.">
+  <title>RecipeShare — смачно ділитися</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=3">
+  <script src="/app.js?v=3" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/" aria-label="RecipeShare — на головну">
+      <span class="brand-mark" aria-hidden="true">r.</span>
+      <span>recipe<span class="brand-accent">share</span></span>
+    </a>
+    <nav class="header-nav" aria-label="Головна навігація">
+      <a class="nav-link active" href="/recipes">Рецепти</a>
+    </nav>
+    <div class="header-actions">
+      <a class="header-cta" href="/recipes/create">Поділитися рецептом <span aria-hidden="true">↗</span></a>
+      <a class="header-cta" id="authAction" href="/signin">Увійти</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="about">
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="eyebrow-dot"></span> Смак починається зі спільноти</span>
+        <h1>Готуємо з любов’ю.<br><em>Ділимося зі смаком.</em></h1>
+        <p>Відкривайте нові улюблені страви, зберігайте натхнення та діліться власними рецептами.</p>
+        <a class="primary-button hero-button" href="/recipes">Переглянути рецепти <span aria-hidden="true">↓</span></a>
+        <div class="hero-proof">
+          <div class="avatar-stack" aria-hidden="true"><span>М</span><span>О</span><span>А</span><b>+</b></div>
+          <span><strong>Смачно разом</strong><br>уже понад 1 200 кулінарів</span>
+        </div>
+      </div>
+      <div class="hero-art" aria-label="Свіжа домашня страва">
+        <div class="hero-photo">
+          <div class="hero-photo-inner">
+            <span class="photo-sun"></span>
+            <span class="photo-leaf leaf-one"></span>
+            <span class="photo-leaf leaf-two"></span>
+            <div class="food-plate"><span class="plate-center"></span><i class="food-leaf"></i><i class="food-tomato"></i><i class="food-pasta"></i><i class="food-herb"></i></div>
+          </div>
+        </div>
+        <div class="hero-note"><span class="note-icon">✳</span><span>Приготовано<br><strong>з турботою</strong></span></div>
+        <div class="hero-caption">Сезонні інгредієнти · Щирі історії</div>
+      </div>
+      <div class="hero-decoration decoration-one"></div>
+      <div class="hero-decoration decoration-two"></div>
+    </section>
+
+    <section class="recipe-section" id="recipes">
+      <div class="section-heading">
+        <div>
+          <span class="eyebrow section-eyebrow">Ідеї для вашого столу</span>
+          <h2>Що приготуємо <em>сьогодні?</em></h2>
+        </div>
+        <p class="section-intro">Перевірені рецепти, теплі історії<br>та нові смаки — все в одному місці.</p>
+      </div>
+
+      <div class="toolbar">
+        <label class="search-box">
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="searchInput" type="search" placeholder="Знайти рецепт або опис..." autocomplete="off" aria-label="Пошук рецептів">
+          <kbd>⌘ K</kbd>
+        </label>
+        <div class="filter-group">
+          <label class="select-wrap">
+            <span class="sr-only">Категорія</span>
+            <select id="categoryFilter" aria-label="Фільтр за категорією">
+              <option value="">Усі категорії</option>
+            </select>
+            <span class="select-chevron" aria-hidden="true">⌄</span>
+          </label>
+          <label class="select-wrap">
+            <span class="sr-only">Сортування</span>
+            <select id="sortFilter" aria-label="Сортування рецептів">
+              <option value="title-asc">За назвою: А—Я</option>
+              <option value="title-desc">За назвою: Я—А</option>
+              <option value="cookingTimeInMinutes-asc">Готуються швидше</option>
+            </select>
+            <span class="select-chevron" aria-hidden="true">⌄</span>
+          </label>
+        </div>
+        <div class="recipe-scope" role="group" aria-label="Добірка рецептів">
+          <button type="button" data-scope="all" class="active" aria-pressed="true">Усі</button>
+          <button type="button" data-scope="mine" hidden aria-pressed="false">Мої</button>
+          <button type="button" data-scope="favorites" hidden aria-pressed="false">Обране</button>
+        </div>
+      </div>
+
+      <div class="results-meta">
+        <p id="resultsLabel" aria-live="polite">Завантажуємо добірку...</p>
+        <span class="results-rule"></span>
+      </div>
+
+      <div class="recipe-grid" id="recipeGrid" aria-live="polite"></div>
+      <div class="loading-state" id="loadingState" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Шукаємо щось смачненьке…</span>
+      </div>
+      <div class="empty-state" id="emptyState" hidden>
+        <span class="empty-icon" aria-hidden="true">⌕</span>
+        <h3>Поки нічого не знайшлося</h3>
+        <p>Спробуйте змінити запит або обрати іншу категорію.</p>
+        <button class="text-button" id="clearFilters" type="button">Очистити фільтри</button>
+      </div>
+      <div class="empty-state error-state" id="errorState" hidden>
+        <span class="empty-icon" aria-hidden="true">!</span>
+        <h3>Не вдалося завантажити рецепти</h3>
+        <p>Перевірте з’єднання та спробуйте ще раз.</p>
+        <button class="text-button" id="retryLoad" type="button">Спробувати ще раз</button>
+      </div>
+      <nav class="pagination" id="pagination" aria-label="Сторінки рецептів"></nav>
+    </section>
+
+    <section class="community-banner">
+      <div class="banner-flower" aria-hidden="true">✳</div>
+      <div>
+        <span class="eyebrow">Є чим поділитися?</span>
+        <h2>Найкращі рецепти — ті,<br>що передаються <em>далі.</em></h2>
+      </div>
+      <a class="light-button" href="mailto:hello@recipeshare.local">Стати частиною спільноти <span aria-hidden="true">↗</span></a>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <a class="brand footer-brand" href="/"><span class="brand-mark" aria-hidden="true">r.</span><span>recipe<span class="brand-accent">share</span></span></a>
+    <p>З любов’ю до домашньої кухні.</p>
+    <span>© <span id="currentYear"></span> RecipeShare</span>
+  </footer>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="false"></div>
+</body>
+</html>

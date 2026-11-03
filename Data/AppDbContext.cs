@@ -9,7 +9,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 
     public DbSet<Recipe> Recipes => Set<Recipe>();
 
-    public DbSet<Registration> Registrations => Set<Registration>();
+    public DbSet<User> Users => Set<User>();
+
+    public DbSet<UserFavoriteRecipe> UserFavoriteRecipes => Set<UserFavoriteRecipe>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

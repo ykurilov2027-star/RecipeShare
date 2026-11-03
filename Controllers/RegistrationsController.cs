@@ -1,76 +1,114 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using RecipeShare.Application.DTOs;
 using RecipeShare.Application.Services;
 
 namespace RecipeShare.Controllers;
 
-/// <summary>Provides endpoints for managing recipe registrations.</summary>
+/// <summary>Registers website accounts and manages their sessions.</summary>
 [ApiController]
-[Route("api/recipes/{recipeId:int}/registrations")]
-public sealed class RegistrationsController(RecipeService recipeService) : ControllerBase
+[Route("api/registrations")]
+public sealed class RegistrationsController(UserService userService) : ControllerBase
 {
-    /// <summary>Gets all registrations for a recipe.</summary>
-    /// <param name="recipeId">Recipe identifier.</param>
+    /// <summary>Creates a website account and signs it in.</summary>
+    /// <param name="request">Account username, email, and password.</param>
     /// <param name="cancellationToken">Token used to cancel the request.</param>
-    /// <response code="200">Returns the recipe registrations.</response>
-    /// <response code="404">No recipe has the specified identifier.</response>
-    [HttpGet]
-    [ProducesResponseType(typeof(IReadOnlyList<RegistrationDto>), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<IReadOnlyList<RegistrationDto>>> GetForRecipe(
-        int recipeId,
-        CancellationToken cancellationToken)
-    {
-        var registrations = await recipeService.GetRegistrationsAsync(recipeId, cancellationToken);
-        return Ok(registrations);
-    }
-
-    /// <summary>Gets a registration belonging to a recipe.</summary>
-    /// <param name="recipeId">Recipe identifier.</param>
-    /// <param name="registrationId">Registration identifier.</param>
-    /// <param name="cancellationToken">Token used to cancel the request.</param>
-    /// <response code="200">Returns the registration details.</response>
-    /// <response code="404">The recipe or registration does not exist.</response>
-    [HttpGet("{registrationId:int}")]
-    [ProducesResponseType(typeof(RegistrationDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<RegistrationDto>> GetById(
-        int recipeId,
-        int registrationId,
-        CancellationToken cancellationToken)
-    {
-        var registration = await recipeService.GetRegistrationByIdAsync(
-            recipeId,
-            registrationId,
-            cancellationToken);
-
-        return Ok(registration);
-    }
-
-    /// <summary>Creates a registration for a recipe.</summary>
-    /// <param name="recipeId">Recipe identifier.</param>
-    /// <param name="request">Attendee name and email address.</param>
-    /// <param name="cancellationToken">Token used to cancel the request.</param>
-    /// <response code="201">Returns the created registration and its location.</response>
+    /// <response code="201">The account was created and signed in.</response>
     /// <response code="400">The request body is invalid.</response>
-    /// <response code="404">No recipe has the specified identifier.</response>
-    /// <response code="409">The attendee is already registered for this recipe.</response>
-    /// <response code="422">The registration violates a domain validation rule.</response>
+    /// <response code="409">The username or email is already in use.</response>
+    [AllowAnonymous]
     [HttpPost]
-    [ProducesResponseType(typeof(RegistrationDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(UserDto), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status422UnprocessableEntity)]
-    public async Task<ActionResult<RegistrationDto>> Create(
-        int recipeId,
-        CreateRegistrationRequest request,
+    public async Task<ActionResult<UserDto>> Register(
+        RegisterUserRequest request,
         CancellationToken cancellationToken)
     {
-        var registration = await recipeService.AddRegistrationAsync(recipeId, request, cancellationToken);
-        return CreatedAtAction(
-            nameof(GetById),
-            new { recipeId, registrationId = registration.Id },
-            registration);
+        var user = await userService.RegisterAsync(request, cancellationToken);
+        await SignInAsync(user.Id, user.Username, user.Email);
+        var response = new UserDto(user.Id, user.Username, user.Email);
+        return Created("/api/registrations/me", response);
+    }
+
+    /// <summary>Signs in using a username or email and password.</summary>
+    /// <param name="request">Login identifier and password.</param>
+    /// <param name="cancellationToken">Token used to cancel the request.</param>
+    /// <response code="200">The account was signed in.</response>
+    /// <response code="400">The request body is invalid.</response>
+    /// <response code="401">The credentials are invalid.</response>
+    [AllowAnonymous]
+    [HttpPost("login")]
+    [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<UserDto>> Login(
+        SignInRequest request,
+        CancellationToken cancellationToken)
+    {
+        var user = await userService.AuthenticateAsync(request, cancellationToken);
+        if (user is null)
+        {
+            return Unauthorized(new ProblemDetails
+            {
+                Status = StatusCodes.Status401Unauthorized,
+                Title = "Invalid credentials",
+                Detail = "The username, email, or password is incorrect."
+            });
+        }
+
+        await SignInAsync(user.Id, user.Username, user.Email);
+        return Ok(new UserDto(user.Id, user.Username, user.Email));
+    }
+
+    /// <summary>Gets the current website account.</summary>
+    /// <param name="cancellationToken">Token used to cancel the request.</param>
+    /// <response code="200">Returns the current account.</response>
+    /// <response code="204">No account is signed in.</response>
+    [AllowAnonymous]
+    [HttpGet("me")]
+    [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<ActionResult<UserDto>> Me(CancellationToken cancellationToken)
+    {
+        if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+        {
+            return NoContent();
+        }
+
+        var user = await userService.GetByIdAsync(userId, cancellationToken);
+        return user is null ? NoContent() : Ok(new UserDto(user.Id, user.Username, user.Email));
+    }
+
+    /// <summary>Ends the current account session.</summary>
+    /// <response code="204">The session was ended.</response>
+    /// <response code="401">No account is signed in.</response>
+    [Authorize]
+    [HttpPost("logout")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Logout()
+    {
+        await HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+        return NoContent();
+    }
+
+    private Task SignInAsync(int userId, string username, string email)
+    {
+        var claims = new[]
+        {
+            new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+            new Claim(ClaimTypes.Name, username),
+            new Claim(ClaimTypes.Email, email)
+        };
+        var identity = new ClaimsIdentity(
+            claims,
+            CookieAuthenticationDefaults.AuthenticationScheme);
+        return HttpContext.SignInAsync(
+            CookieAuthenticationDefaults.AuthenticationScheme,
+            new ClaimsPrincipal(identity));
     }
 }

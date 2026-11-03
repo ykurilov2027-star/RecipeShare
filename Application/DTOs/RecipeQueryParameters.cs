@@ -19,8 +19,8 @@ public sealed class RecipeQueryParameters : IValidatableObject
     [StringLength(200)]
     public string? Search { get; init; }
 
-    /// <summary>Sort key: title, categoryName, registrationCount, or cookingTimeInMinutes.</summary>
-    [RegularExpression("(?i)^(title|categoryname|registrationcount|cookingtimeinminutes)$")]
+    /// <summary>Sort key: title, categoryName, or cookingTimeInMinutes.</summary>
+    [RegularExpression("(?i)^(title|categoryname|cookingtimeinminutes)$")]
     public string? SortBy { get; init; } = "title";
 
     /// <summary>Sort direction: asc or desc.</summary>

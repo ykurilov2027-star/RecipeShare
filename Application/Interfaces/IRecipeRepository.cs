@@ -4,32 +4,42 @@ namespace RecipeShare.Application.Interfaces;
 
 public interface IRecipeRepository
 {
+    Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(CancellationToken cancellationToken);
+
     Task<PagedResult<RecipeDto>> GetPagedAsync(
         RecipeQueryParameters parameters,
+        int? currentUserId,
+        int? authorId,
+        int? favoritedByUserId,
         CancellationToken cancellationToken);
 
-    Task<RecipeDetailDto?> GetByIdAsync(int id, CancellationToken cancellationToken);
+    Task<RecipeDetailDto?> GetByIdAsync(
+        int id,
+        int? currentUserId,
+        CancellationToken cancellationToken);
 
     Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
+        int authorId,
         CancellationToken cancellationToken);
 
-    Task<IReadOnlyList<RegistrationDto>?> GetRegistrationsAsync(
+    Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
+        int authorId,
+        UpdateRecipeRequest request,
         CancellationToken cancellationToken);
 
-    Task<RegistrationDto?> GetRegistrationByIdAsync(
+    Task<bool> SetFavoriteAsync(
         int recipeId,
-        int registrationId,
+        int userId,
+        bool isFavorite,
         CancellationToken cancellationToken);
 
-    Task<RegistrationDto?> AddRegistrationAsync(
+    Task<(bool Updated, string? PreviousPath)> UpdateCoverImagePathAsync(
         int recipeId,
-        CreateRegistrationRequest request,
+        int authorId,
+        string coverImagePath,
         CancellationToken cancellationToken);
 
-    Task<bool> RegistrationExistsAsync(
-        int recipeId,
-        string attendeeEmail,
-        CancellationToken cancellationToken);
+    Task<string?> GetCoverImagePathAsync(int recipeId, CancellationToken cancellationToken);
 }

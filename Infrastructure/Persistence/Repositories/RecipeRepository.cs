@@ -1,5 +1,4 @@
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Data.Sqlite;
 using RecipeShare.Application.DTOs;
 using RecipeShare.Application.Interfaces;
 using RecipeShare.Data;
@@ -9,13 +8,35 @@ namespace RecipeShare.Infrastructure.Persistence.Repositories;
 
 public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
 {
+    public async Task<IReadOnlyList<CategoryDto>> GetCategoriesAsync(
+        CancellationToken cancellationToken) =>
+        await dbContext.Categories
+            .AsNoTracking()
+            .OrderBy(category => category.Name)
+            .Select(category => new CategoryDto(category.Id, category.Name))
+            .ToListAsync(cancellationToken);
+
     public async Task<PagedResult<RecipeDto>> GetPagedAsync(
         RecipeQueryParameters parameters,
+        int? currentUserId,
+        int? authorId,
+        int? favoritedByUserId,
         CancellationToken cancellationToken)
     {
         var query = dbContext.Recipes
             .AsNoTracking()
             .AsQueryable();
+
+        if (authorId is int recipeAuthorId)
+        {
+            query = query.Where(recipe => recipe.AuthorId == recipeAuthorId);
+        }
+
+        if (favoritedByUserId is int favoriteUserId)
+        {
+            query = query.Where(recipe => recipe.FavoritedBy.Any(favorite =>
+                favorite.UserId == favoriteUserId));
+        }
 
         if (!string.IsNullOrWhiteSpace(parameters.Search))
         {
@@ -36,8 +57,6 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         {
             ("categoryname", false) => query.OrderBy(recipe => recipe.Category == null ? string.Empty : recipe.Category.Name).ThenBy(recipe => recipe.Id),
             ("categoryname", true) => query.OrderByDescending(recipe => recipe.Category == null ? string.Empty : recipe.Category.Name).ThenBy(recipe => recipe.Id),
-            ("registrationcount", false) => query.OrderBy(recipe => recipe.Registrations.Count).ThenBy(recipe => recipe.Id),
-            ("registrationcount", true) => query.OrderByDescending(recipe => recipe.Registrations.Count).ThenBy(recipe => recipe.Id),
             ("cookingtimeinminutes", false) => query.OrderBy(recipe => recipe.CookingTimeInMinutes).ThenBy(recipe => recipe.Id),
             ("cookingtimeinminutes", true) => query.OrderByDescending(recipe => recipe.CookingTimeInMinutes).ThenBy(recipe => recipe.Id),
             ("title", true) => query.OrderByDescending(recipe => recipe.Title).ThenBy(recipe => recipe.Id),
@@ -55,7 +74,10 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.CookingTimeInMinutes,
                 recipe.CategoryId,
                 recipe.Category == null ? string.Empty : recipe.Category.Name,
-                recipe.Registrations.Count))
+                recipe.Author == null ? string.Empty : recipe.Author.Username,
+                recipe.FavoritedBy.Count,
+                currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
+                    favorite.UserId == currentUserId.Value)))
             .Skip(skip)
             .Take(parameters.PageSize)
             .ToListAsync(cancellationToken);
@@ -63,7 +85,10 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         return new PagedResult<RecipeDto>(items, parameters.Page, parameters.PageSize, totalCount);
     }
 
-    public Task<RecipeDetailDto?> GetByIdAsync(int id, CancellationToken cancellationToken) =>
+    public Task<RecipeDetailDto?> GetByIdAsync(
+        int id,
+        int? currentUserId,
+        CancellationToken cancellationToken) =>
         dbContext.Recipes
             .AsNoTracking()
             .Where(recipe => recipe.Id == id)
@@ -76,20 +101,15 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.CookingTimeInMinutes,
                 recipe.CategoryId,
                 recipe.Category == null ? string.Empty : recipe.Category.Name,
-                recipe.Registrations
-                    .OrderBy(registration => registration.Id)
-                    .Select(registration => new RegistrationDto(
-                        registration.Id,
-                        registration.RecipeId,
-                        registration.AttendeeName,
-                        registration.AttendeeEmail,
-                        registration.Status,
-                        registration.RegisteredAt))
-                    .ToList()))
+                recipe.Author == null ? string.Empty : recipe.Author.Username,
+                recipe.FavoritedBy.Count,
+                currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
+                    favorite.UserId == currentUserId.Value)))
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
+        int authorId,
         CancellationToken cancellationToken)
     {
         var category = await dbContext.Categories
@@ -107,7 +127,8 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             Ingredients = request.Ingredients.Trim(),
             Instructions = request.Instructions.Trim(),
             CookingTimeInMinutes = request.CookingTimeInMinutes,
-            CategoryId = request.CategoryId
+            CategoryId = request.CategoryId,
+            AuthorId = authorId
         };
 
         dbContext.Recipes.Add(recipe);
@@ -122,109 +143,125 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             recipe.CookingTimeInMinutes,
             recipe.CategoryId,
             category.Name,
-            0);
+            await dbContext.Users.AsNoTracking()
+                .Where(user => user.Id == authorId)
+                .Select(user => user.Username)
+                .SingleAsync(cancellationToken),
+            0,
+            false);
     }
 
-    public async Task<IReadOnlyList<RegistrationDto>?> GetRegistrationsAsync(
+    public async Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
+        int authorId,
+        UpdateRecipeRequest request,
         CancellationToken cancellationToken)
     {
-        var recipeExists = await dbContext.Recipes
-            .AsNoTracking()
-            .AnyAsync(recipe => recipe.Id == recipeId, cancellationToken);
-
-        if (!recipeExists)
+        var recipe = await dbContext.Recipes
+            .FirstOrDefaultAsync(
+                recipe => recipe.Id == recipeId && recipe.AuthorId == authorId,
+                cancellationToken);
+        if (recipe is null)
         {
             return null;
         }
 
-        return await dbContext.Registrations
+        var category = await dbContext.Categories
             .AsNoTracking()
-            .Where(registration => registration.RecipeId == recipeId)
-            .OrderBy(registration => registration.Id)
-            .Select(registration => new RegistrationDto(
-                registration.Id,
-                registration.RecipeId,
-                registration.AttendeeName,
-                registration.AttendeeEmail,
-                registration.Status,
-                registration.RegisteredAt))
-            .ToListAsync(cancellationToken);
-    }
-
-    public Task<RegistrationDto?> GetRegistrationByIdAsync(
-        int recipeId,
-        int registrationId,
-        CancellationToken cancellationToken) =>
-        dbContext.Registrations
-            .AsNoTracking()
-            .Where(registration =>
-                registration.RecipeId == recipeId && registration.Id == registrationId)
-            .Select(registration => new RegistrationDto(
-                registration.Id,
-                registration.RecipeId,
-                registration.AttendeeName,
-                registration.AttendeeEmail,
-                registration.Status,
-                registration.RegisteredAt))
-            .FirstOrDefaultAsync(cancellationToken);
-
-    public async Task<RegistrationDto?> AddRegistrationAsync(
-        int recipeId,
-        CreateRegistrationRequest request,
-        CancellationToken cancellationToken)
-    {
-        var recipeExists = await dbContext.Recipes
-            .AsNoTracking()
-            .AnyAsync(recipe => recipe.Id == recipeId, cancellationToken);
-
-        if (!recipeExists)
+            .FirstOrDefaultAsync(category => category.Id == request.CategoryId, cancellationToken);
+        if (category is null)
         {
             return null;
         }
 
-        var registration = new Registration
-        {
-            RecipeId = recipeId,
-            AttendeeName = request.AttendeeName.Trim(),
-            AttendeeEmail = request.AttendeeEmail.Trim().ToLowerInvariant(),
-            Status = RegistrationStatus.Pending,
-            RegisteredAt = DateTimeOffset.UtcNow
-        };
+        recipe.Title = request.Title.Trim();
+        recipe.Description = request.Description.Trim();
+        recipe.Ingredients = request.Ingredients.Trim();
+        recipe.Instructions = request.Instructions.Trim();
+        recipe.CookingTimeInMinutes = request.CookingTimeInMinutes;
+        recipe.CategoryId = request.CategoryId;
+        await dbContext.SaveChangesAsync(cancellationToken);
 
-        dbContext.Registrations.Add(registration);
-        try
+        return new RecipeDto(
+            recipe.Id,
+            recipe.Title,
+            recipe.Description,
+            recipe.Ingredients,
+            recipe.Instructions,
+            recipe.CookingTimeInMinutes,
+            recipe.CategoryId,
+            category.Name,
+            await dbContext.Users.AsNoTracking()
+                .Where(user => user.Id == authorId)
+                .Select(user => user.Username)
+                .SingleAsync(cancellationToken),
+            await dbContext.UserFavoriteRecipes.CountAsync(
+                favorite => favorite.RecipeId == recipe.Id,
+                cancellationToken),
+            await dbContext.UserFavoriteRecipes.AnyAsync(
+                favorite => favorite.RecipeId == recipe.Id && favorite.UserId == authorId,
+                cancellationToken));
+    }
+
+    public async Task<bool> SetFavoriteAsync(
+        int recipeId,
+        int userId,
+        bool isFavorite,
+        CancellationToken cancellationToken)
+    {
+        if (!await dbContext.Recipes.AnyAsync(recipe => recipe.Id == recipeId, cancellationToken))
         {
+            return false;
+        }
+
+        var favorite = await dbContext.UserFavoriteRecipes.FindAsync(
+            [userId, recipeId],
+            cancellationToken);
+        if (isFavorite && favorite is null)
+        {
+            dbContext.UserFavoriteRecipes.Add(new UserFavoriteRecipe
+            {
+                UserId = userId,
+                RecipeId = recipeId
+            });
             await dbContext.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateException exception) when (
-            exception.InnerException is SqliteException
-            {
-                SqliteErrorCode: 19,
-                SqliteExtendedErrorCode: 2067
-            })
+        else if (!isFavorite && favorite is not null)
         {
-            throw new RecipeShare.Domain.Exceptions.ConflictException(
-                "This email is already registered for the recipe.");
+            dbContext.UserFavoriteRecipes.Remove(favorite);
+            await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        return new RegistrationDto(
-            registration.Id,
-            registration.RecipeId,
-            registration.AttendeeName,
-            registration.AttendeeEmail,
-            registration.Status,
-            registration.RegisteredAt);
+        return true;
     }
 
-    public Task<bool> RegistrationExistsAsync(
+    public async Task<(bool Updated, string? PreviousPath)> UpdateCoverImagePathAsync(
         int recipeId,
-        string attendeeEmail,
-        CancellationToken cancellationToken) =>
-        dbContext.Registrations
-            .AsNoTracking()
-            .AnyAsync(
-                registration => registration.RecipeId == recipeId &&
-                    registration.AttendeeEmail == attendeeEmail,
+        int authorId,
+        string coverImagePath,
+        CancellationToken cancellationToken)
+    {
+        var recipe = await dbContext.Recipes
+            .FirstOrDefaultAsync(
+                recipe => recipe.Id == recipeId && recipe.AuthorId == authorId,
                 cancellationToken);
+        if (recipe is null)
+        {
+            return (false, null);
+        }
+
+        var previousPath = recipe.CoverImagePath;
+        recipe.CoverImagePath = coverImagePath;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return (true, previousPath);
+    }
+
+    public Task<string?> GetCoverImagePathAsync(
+        int recipeId,
+        CancellationToken cancellationToken) =>
+        dbContext.Recipes
+            .AsNoTracking()
+            .Where(recipe => recipe.Id == recipeId)
+            .Select(recipe => recipe.CoverImagePath)
+            .FirstOrDefaultAsync(cancellationToken);
 }

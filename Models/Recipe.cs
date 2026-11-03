@@ -16,7 +16,14 @@ public class Recipe
 
     public int CategoryId { get; set; }
 
+    public int AuthorId { get; set; }
+
+    public string? CoverImagePath { get; set; }
+
     public Category? Category { get; set; }
 
-    public ICollection<Registration> Registrations { get; set; } = new List<Registration>();
+    public User? Author { get; set; }
+
+    public ICollection<UserFavoriteRecipe> FavoritedBy { get; set; } =
+        new List<UserFavoriteRecipe>();
 }

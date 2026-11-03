@@ -1,5 +1,10 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RecipeShare.Application.DTOs;
 using RecipeShare.Data;
 using RecipeShare.Models;
 using Xunit;
@@ -15,7 +20,10 @@ public abstract class IntegrationTestBase(
 
     public async Task InitializeAsync()
     {
-        Client = Factory.CreateClient();
+        Client = Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
         await Factory.ResetDatabaseAsync();
     }
 
@@ -37,6 +45,7 @@ public abstract class IntegrationTestBase(
 
     protected async Task<int> SeedRecipeAsync(int categoryId, string title = "Test recipe")
     {
+        var author = await SignInTestUserAsync();
         await using var scope = Factory.Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var recipe = new Recipe
@@ -46,11 +55,33 @@ public abstract class IntegrationTestBase(
             Ingredients = "Flour, water",
             Instructions = "Mix and bake.",
             CookingTimeInMinutes = 30,
-            CategoryId = categoryId
+            CategoryId = categoryId,
+            AuthorId = author.Id
         };
         dbContext.Recipes.Add(recipe);
         await dbContext.SaveChangesAsync();
         return recipe.Id;
+    }
+
+    protected async Task<UserDto> SignInTestUserAsync()
+    {
+        var currentResponse = await Client.GetAsync("/api/registrations/me");
+        if (currentResponse.StatusCode == HttpStatusCode.OK)
+        {
+            return (await currentResponse.Content.ReadFromJsonAsync<UserDto>())!;
+        }
+
+        var suffix = Guid.NewGuid().ToString("N");
+        var registrationResponse = await Client.PostAsJsonAsync(
+            "/api/registrations",
+            new RegisterUserRequest
+            {
+                Username = $"integration-{suffix[..12]}",
+                Email = $"integration-{suffix}@example.test",
+                Password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24))
+            });
+        registrationResponse.EnsureSuccessStatusCode();
+        return (await registrationResponse.Content.ReadFromJsonAsync<UserDto>())!;
     }
 
     protected async Task<int> CountRecipesAsync()
@@ -60,10 +91,4 @@ public abstract class IntegrationTestBase(
         return await dbContext.Recipes.CountAsync();
     }
 
-    protected async Task<int> CountRegistrationsAsync(int recipeId)
-    {
-        await using var scope = Factory.Services.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        return await dbContext.Registrations.CountAsync(registration => registration.RecipeId == recipeId);
-    }
 }

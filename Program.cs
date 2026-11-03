@@ -1,10 +1,18 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Identity;
+using RecipeShare.Models;
+using Microsoft.Extensions.Options;
 using RecipeShare.Application.Interfaces;
 using RecipeShare.Application.Services;
 using RecipeShare.Api.Middleware;
 using RecipeShare.Data;
 using RecipeShare.Infrastructure.Persistence.Repositories;
+using RecipeShare.Infrastructure.Storage;
+using RecipeShare.Options;
+using RecipeShare.Application.Options;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -19,7 +27,7 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "RecipeShare API",
         Version = "v1",
-        Description = "API for browsing recipes and managing recipe registrations."
+        Description = "API for website accounts, recipes, and favorites."
     });
 
     var xmlFile = $"{builder.Environment.ApplicationName}.xml";
@@ -27,20 +35,71 @@ builder.Services.AddSwaggerGen(options =>
     options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
 });
 builder.Services.AddProblemDetails();
+builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
+    .AddCookie(options =>
+    {
+        options.Cookie.Name = "RecipeShare.Auth";
+        options.Cookie.HttpOnly = true;
+        options.Cookie.SameSite = SameSiteMode.Strict;
+        options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+            ? CookieSecurePolicy.SameAsRequest
+            : CookieSecurePolicy.Always;
+        options.ExpireTimeSpan = TimeSpan.FromDays(14);
+        options.SlidingExpiration = true;
+        options.Events.OnRedirectToLogin = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return Task.CompletedTask;
+        };
+        options.Events.OnRedirectToAccessDenied = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
+        };
+    });
+builder.Services.AddAuthorization();
+builder.Services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-{
-    var configuredConnectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-        ?? throw new InvalidOperationException("Не налаштовано рядок підключення DefaultConnection.");
-    options.UseSqlite(configuredConnectionString);
-});
+builder.Services.AddOptions<FileStorageOptions>()
+    .Bind(builder.Configuration.GetSection(FileStorageOptions.SectionName))
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.UploadPath),
+        "FileStorage:UploadPath must not be empty.")
+    .Validate(
+        options => options.MaxFileSizeMb is > 0 and <= 100,
+        "FileStorage:MaxFileSizeMb must be between 1 and 100.")
+    .ValidateOnStart();
+builder.Services.AddOptions<FormOptions>()
+    .Configure<IOptions<FileStorageOptions>>((formOptions, storageOptions) =>
+        formOptions.MultipartBodyLengthLimit =
+            (long)storageOptions.Value.MaxFileSizeMb * 1024 * 1024);
+
+builder.Services.AddOptions<DatabaseOptions>()
+    .Configure(options =>
+        options.ConnectionString =
+            builder.Configuration.GetConnectionString("DefaultConnection") ?? string.Empty)
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.ConnectionString),
+        "ConnectionStrings:DefaultConnection must not be empty.")
+    .ValidateOnStart();
+
+builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
+    options.UseSqlite(
+        serviceProvider.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
 builder.Services.AddScoped<IRecipeRepository, RecipeRepository>();
+builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<RecipeService>();
+builder.Services.AddScoped<UserService>();
+builder.Services.AddScoped<ICoverImageStorage, LocalCoverImageStorage>();
+builder.Services.AddScoped<CoverImageUploadValidator>();
 
 var app = builder.Build();
 
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseStatusCodePages();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseAuthentication();
 
 if (app.Environment.IsDevelopment())
 {
@@ -51,6 +110,10 @@ if (app.Environment.IsDevelopment())
 
 app.UseAuthorization();
 app.MapControllers();
+app.MapFallback(
+    "/api/{**path}",
+    () => Results.Problem(statusCode: StatusCodes.Status404NotFound));
+app.MapFallbackToFile("{*path:nonfile}", "index.html");
 
 app.Run();
 

@@ -15,10 +15,15 @@ public sealed class RecipeShareWebApplicationFactory
 {
     private readonly PostgreSqlContainer _postgres =
         new PostgreSqlBuilder("postgres:16-alpine").Build();
+    private readonly string _uploadPath =
+        Path.Combine(Path.GetTempPath(), "RecipeShare.Tests", Guid.NewGuid().ToString("N"));
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("ConnectionStrings:DefaultConnection", _postgres.GetConnectionString());
+        builder.UseSetting("FileStorage:UploadPath", _uploadPath);
+        builder.UseSetting("FileStorage:MaxFileSizeMb", "5");
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<DbContextOptions<AppDbContext>>();
@@ -34,7 +39,7 @@ public sealed class RecipeShareWebApplicationFactory
 
         await using var scope = Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        await dbContext.Database.EnsureCreatedAsync();
+        await dbContext.Database.MigrateAsync();
     }
 
     public async Task ResetDatabaseAsync(CancellationToken cancellationToken = default)
@@ -42,7 +47,7 @@ public sealed class RecipeShareWebApplicationFactory
         await using var scope = Services.CreateAsyncScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         await dbContext.Database.ExecuteSqlRawAsync(
-            """TRUNCATE TABLE "Registrations", "Recipes", "Categories" RESTART IDENTITY CASCADE""",
+            """TRUNCATE TABLE "UserFavoriteRecipes", "Recipes", "Categories", "Users" RESTART IDENTITY CASCADE""",
             cancellationToken);
     }
 
@@ -52,5 +57,9 @@ public sealed class RecipeShareWebApplicationFactory
     {
         Dispose();
         await _postgres.DisposeAsync();
+        if (Directory.Exists(_uploadPath))
+        {
+            Directory.Delete(_uploadPath, recursive: true);
+        }
     }
 }

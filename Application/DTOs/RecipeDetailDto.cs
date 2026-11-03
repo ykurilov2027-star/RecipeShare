@@ -1,6 +1,6 @@
 namespace RecipeShare.Application.DTOs;
 
-/// <summary>Recipe details including its registrations.</summary>
+/// <summary>Recipe details.</summary>
 /// <param name="Id">Recipe identifier.</param>
 /// <param name="Title">Recipe title.</param>
 /// <param name="Description">Recipe description.</param>
@@ -9,7 +9,9 @@ namespace RecipeShare.Application.DTOs;
 /// <param name="CookingTimeInMinutes">Cooking time in minutes.</param>
 /// <param name="CategoryId">Category identifier.</param>
 /// <param name="CategoryName">Category name.</param>
-/// <param name="Registrations">Registrations associated with the recipe.</param>
+/// <param name="AuthorUsername">Username of the recipe author.</param>
+/// <param name="FavoriteCount">Number of users who favorited this recipe.</param>
+/// <param name="IsFavorite">Whether the current user favorited this recipe.</param>
 public sealed record RecipeDetailDto(
     int Id,
     string Title,
@@ -19,4 +21,6 @@ public sealed record RecipeDetailDto(
     int CookingTimeInMinutes,
     int CategoryId,
     string CategoryName,
-    IReadOnlyList<RegistrationDto> Registrations);
+    string AuthorUsername,
+    int FavoriteCount,
+    bool IsFavorite);

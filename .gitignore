@@ -1,6 +1,8 @@
 ## Build output
 bin/
 obj/
+**/TestResults/
+coverage.cobertura.xml
 
 ## User-specific files
 *.user
