@@ -21,12 +21,14 @@ public interface IRecipeRepository
     Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
         int authorId,
+        Coordinates? coordinates,
         CancellationToken cancellationToken);
 
     Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
         int authorId,
         UpdateRecipeRequest request,
+        Coordinates? coordinates,
         CancellationToken cancellationToken);
 
     Task<bool> SetFavoriteAsync(

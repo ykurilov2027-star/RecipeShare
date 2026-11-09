@@ -55,7 +55,11 @@ public sealed class RecipeServiceTests
         var repository = new Mock<IRecipeRepository>();
         var request = ValidRecipeRequest();
         var expected = CreateRecipeDto();
-        repository.Setup(x => x.AddRecipeAsync(request, 8, It.IsAny<CancellationToken>()))
+        repository.Setup(x => x.AddRecipeAsync(
+                request,
+                8,
+                It.IsAny<Coordinates?>(),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync(expected);
         var service = CreateService(repository);
 
@@ -63,11 +67,51 @@ public sealed class RecipeServiceTests
     }
 
     [Fact]
+    public async Task CreateRecipe_WhenLocationIsSpecified_GeocodesBeforePersistingCoordinates()
+    {
+        var repository = new Mock<IRecipeRepository>();
+        var geocodingService = new Mock<IGeocodingService>();
+        using var cancellationSource = new CancellationTokenSource();
+        var request = ValidRecipeRequest() with { Location = "  Test location  " };
+        var coordinates = new Coordinates(40.7128, -74.006);
+        var expected = CreateRecipeDto();
+        geocodingService.Setup(service => service.GeocodeAsync(
+                "Test location",
+                cancellationSource.Token))
+            .ReturnsAsync(coordinates);
+        repository.Setup(service => service.AddRecipeAsync(
+                request,
+                8,
+                coordinates,
+                cancellationSource.Token))
+            .ReturnsAsync(expected);
+        var service = CreateService(repository, geocodingService: geocodingService);
+
+        var result = await service.CreateRecipeAsync(request, 8, cancellationSource.Token);
+
+        Assert.Same(expected, result);
+        geocodingService.Verify(
+            dependency => dependency.GeocodeAsync("Test location", cancellationSource.Token),
+            Times.Once);
+        repository.Verify(
+            dependency => dependency.AddRecipeAsync(
+                request,
+                8,
+                coordinates,
+                cancellationSource.Token),
+            Times.Once);
+    }
+
+    [Fact]
     public async Task CreateRecipe_WhenCategoryDoesNotExist_ThrowsNotFoundException()
     {
         var repository = new Mock<IRecipeRepository>();
         var request = ValidRecipeRequest();
-        repository.Setup(x => x.AddRecipeAsync(request, 8, It.IsAny<CancellationToken>()))
+        repository.Setup(x => x.AddRecipeAsync(
+                request,
+                8,
+                It.IsAny<Coordinates?>(),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync((RecipeDto?)null);
         var service = CreateService(repository);
 
@@ -96,6 +140,7 @@ public sealed class RecipeServiceTests
         repository.Verify(x => x.AddRecipeAsync(
             It.IsAny<CreateRecipeRequest>(),
             It.IsAny<int>(),
+            It.IsAny<Coordinates?>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -105,7 +150,12 @@ public sealed class RecipeServiceTests
         var repository = new Mock<IRecipeRepository>();
         var request = CreateUpdateRequest();
         var expected = CreateRecipeDto();
-        repository.Setup(x => x.UpdateRecipeAsync(7, 8, request, It.IsAny<CancellationToken>()))
+        repository.Setup(x => x.UpdateRecipeAsync(
+                7,
+                8,
+                request,
+                It.IsAny<Coordinates?>(),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync(expected);
         var service = CreateService(repository);
 
@@ -117,7 +167,12 @@ public sealed class RecipeServiceTests
     {
         var repository = new Mock<IRecipeRepository>();
         var request = CreateUpdateRequest();
-        repository.Setup(x => x.UpdateRecipeAsync(7, 8, request, It.IsAny<CancellationToken>()))
+        repository.Setup(x => x.UpdateRecipeAsync(
+                7,
+                8,
+                request,
+                It.IsAny<Coordinates?>(),
+                It.IsAny<CancellationToken>()))
             .ReturnsAsync((RecipeDto?)null);
         var service = CreateService(repository);
 
@@ -174,6 +229,7 @@ public sealed class RecipeServiceTests
             .ReturnsAsync("cover.png");
         var service = new RecipeService(
             repository.Object,
+            Mock.Of<IGeocodingService>(),
             storage.Object,
             new CoverImageUploadValidator(
                 Microsoft.Extensions.Options.Options.Create(new FileStorageOptions())));
@@ -265,7 +321,10 @@ public sealed class RecipeServiceTests
         "Sides",
         "Test author",
         0,
-        false);
+        false,
+        null,
+        null,
+        null);
 
     private static RecipeDetailDto CreateRecipeDetail() => new(
         7,
@@ -278,7 +337,10 @@ public sealed class RecipeServiceTests
         "Sides",
         "Test author",
         0,
-        false);
+        false,
+        null,
+        null,
+        null);
 
     private static Mock<IFormFile> CreatePngFile()
     {
@@ -293,9 +355,11 @@ public sealed class RecipeServiceTests
 
     private static RecipeService CreateService(
         Mock<IRecipeRepository> repository,
-        Mock<ICoverImageStorage>? storage = null) =>
+        Mock<ICoverImageStorage>? storage = null,
+        Mock<IGeocodingService>? geocodingService = null) =>
         new(
             repository.Object,
+            geocodingService?.Object ?? Mock.Of<IGeocodingService>(),
             storage?.Object ?? Mock.Of<ICoverImageStorage>(),
             new CoverImageUploadValidator(
                 Microsoft.Extensions.Options.Options.Create(new FileStorageOptions())));

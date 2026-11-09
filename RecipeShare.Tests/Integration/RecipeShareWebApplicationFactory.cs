@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using RecipeShare.Application.Interfaces;
 using RecipeShare.Data;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -24,8 +25,13 @@ public sealed class RecipeShareWebApplicationFactory
         builder.UseSetting("ConnectionStrings:DefaultConnection", _postgres.GetConnectionString());
         builder.UseSetting("FileStorage:UploadPath", _uploadPath);
         builder.UseSetting("FileStorage:MaxFileSizeMb", "5");
+        builder.UseSetting("Geoapify:ApiKey", "integration-test-key");
         builder.ConfigureTestServices(services =>
         {
+            services.RemoveAll<IRegistrationConfirmationSender>();
+            services.AddSingleton<IRegistrationConfirmationSender, ImmediateRegistrationConfirmationSender>();
+            services.RemoveAll<IGeocodingService>();
+            services.AddSingleton<IGeocodingService, TestGeocodingService>();
             services.RemoveAll<DbContextOptions<AppDbContext>>();
             services.RemoveAll<AppDbContext>();
             services.AddDbContext<AppDbContext>(options =>

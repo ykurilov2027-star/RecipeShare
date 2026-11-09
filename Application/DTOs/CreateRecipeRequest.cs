@@ -37,4 +37,8 @@ public sealed record CreateRecipeRequest
     /// <summary>ID of an existing recipe category.</summary>
     [Range(1, int.MaxValue)]
     public int CategoryId { get; init; }
+
+    /// <summary>Optional address or location associated with the recipe.</summary>
+    [MaxLength(500)]
+    public string? Location { get; init; }
 }

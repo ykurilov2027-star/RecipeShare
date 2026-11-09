@@ -12,6 +12,9 @@ namespace RecipeShare.Application.DTOs;
 /// <param name="AuthorUsername">Username of the recipe author.</param>
 /// <param name="FavoriteCount">Number of users who favorited this recipe.</param>
 /// <param name="IsFavorite">Whether the current user favorited this recipe.</param>
+/// <param name="Location">Optional location associated with the recipe.</param>
+/// <param name="Latitude">Geocoded latitude, when available.</param>
+/// <param name="Longitude">Geocoded longitude, when available.</param>
 public sealed record RecipeDto(
     int Id,
     string Title,
@@ -23,4 +26,7 @@ public sealed record RecipeDto(
     string CategoryName,
     string AuthorUsername,
     int FavoriteCount,
-    bool IsFavorite);
+    bool IsFavorite,
+    string? Location,
+    double? Latitude,
+    double? Longitude);

@@ -35,7 +35,8 @@ public sealed class RecipeEndpointsTests(RecipeShareWebApplicationFactory factor
             Ingredients = "Flour, water, salt",
             Instructions = "Mix, proof, and bake.",
             CookingTimeInMinutes = 90,
-            CategoryId = categoryId
+            CategoryId = categoryId,
+            Location = "Test kitchen"
         };
 
         var response = await Client.PostAsJsonAsync("/api/recipes", request);
@@ -46,6 +47,9 @@ public sealed class RecipeEndpointsTests(RecipeShareWebApplicationFactory factor
         Assert.NotNull(recipe);
         Assert.Equal("Sourdough bread", recipe.Title);
         Assert.Equal(author.Username, recipe.AuthorUsername);
+        Assert.Equal("Test kitchen", recipe.Location);
+        Assert.Equal(40.7128, recipe.Latitude);
+        Assert.Equal(-74.006, recipe.Longitude);
         Assert.Equal(0, recipe.FavoriteCount);
         Assert.Equal(1, await CountRecipesAsync());
     }
@@ -62,7 +66,8 @@ public sealed class RecipeEndpointsTests(RecipeShareWebApplicationFactory factor
             Ingredients = "Herbs and vegetables",
             Instructions = "Prepare and serve.",
             CookingTimeInMinutes = 45,
-            CategoryId = categoryId
+            CategoryId = categoryId,
+            Location = "Updated test kitchen"
         };
 
         var response = await Client.PutAsJsonAsync($"/api/recipes/{recipeId}", request);
@@ -72,6 +77,8 @@ public sealed class RecipeEndpointsTests(RecipeShareWebApplicationFactory factor
         Assert.NotNull(recipe);
         Assert.Equal("Updated recipe", recipe.Title);
         Assert.Equal(45, recipe.CookingTimeInMinutes);
+        Assert.Equal(51.5074, recipe.Latitude);
+        Assert.Equal(-0.1278, recipe.Longitude);
     }
 
     [Fact]

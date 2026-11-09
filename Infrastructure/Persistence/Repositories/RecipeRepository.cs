@@ -77,7 +77,10 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.Author == null ? string.Empty : recipe.Author.Username,
                 recipe.FavoritedBy.Count,
                 currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
-                    favorite.UserId == currentUserId.Value)))
+                    favorite.UserId == currentUserId.Value),
+                recipe.Location,
+                recipe.Latitude,
+                recipe.Longitude))
             .Skip(skip)
             .Take(parameters.PageSize)
             .ToListAsync(cancellationToken);
@@ -104,12 +107,16 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.Author == null ? string.Empty : recipe.Author.Username,
                 recipe.FavoritedBy.Count,
                 currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
-                    favorite.UserId == currentUserId.Value)))
+                    favorite.UserId == currentUserId.Value),
+                recipe.Location,
+                recipe.Latitude,
+                recipe.Longitude))
             .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
         int authorId,
+        Coordinates? coordinates,
         CancellationToken cancellationToken)
     {
         var category = await dbContext.Categories
@@ -128,7 +135,10 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             Instructions = request.Instructions.Trim(),
             CookingTimeInMinutes = request.CookingTimeInMinutes,
             CategoryId = request.CategoryId,
-            AuthorId = authorId
+            AuthorId = authorId,
+            Location = NormalizeLocation(request.Location),
+            Latitude = coordinates?.Latitude,
+            Longitude = coordinates?.Longitude
         };
 
         dbContext.Recipes.Add(recipe);
@@ -148,13 +158,17 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 .Select(user => user.Username)
                 .SingleAsync(cancellationToken),
             0,
-            false);
+            false,
+            recipe.Location,
+            recipe.Latitude,
+            recipe.Longitude);
     }
 
     public async Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
         int authorId,
         UpdateRecipeRequest request,
+        Coordinates? coordinates,
         CancellationToken cancellationToken)
     {
         var recipe = await dbContext.Recipes
@@ -180,6 +194,9 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         recipe.Instructions = request.Instructions.Trim();
         recipe.CookingTimeInMinutes = request.CookingTimeInMinutes;
         recipe.CategoryId = request.CategoryId;
+        recipe.Location = NormalizeLocation(request.Location);
+        recipe.Latitude = coordinates?.Latitude;
+        recipe.Longitude = coordinates?.Longitude;
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return new RecipeDto(
@@ -200,8 +217,14 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 cancellationToken),
             await dbContext.UserFavoriteRecipes.AnyAsync(
                 favorite => favorite.RecipeId == recipe.Id && favorite.UserId == authorId,
-                cancellationToken));
+                cancellationToken),
+            recipe.Location,
+            recipe.Latitude,
+            recipe.Longitude);
     }
+
+    private static string? NormalizeLocation(string? location) =>
+        string.IsNullOrWhiteSpace(location) ? null : location.Trim();
 
     public async Task<bool> SetFavoriteAsync(
         int recipeId,

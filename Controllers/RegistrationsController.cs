@@ -21,16 +21,16 @@ public sealed class RegistrationsController(UserService userService) : Controlle
     /// <response code="409">The username or email is already in use.</response>
     [AllowAnonymous]
     [HttpPost]
-    [ProducesResponseType(typeof(UserDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(CreateRegistrationResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<UserDto>> Register(
+    public async Task<ActionResult<CreateRegistrationResponse>> Register(
         RegisterUserRequest request,
         CancellationToken cancellationToken)
     {
-        var user = await userService.RegisterAsync(request, cancellationToken);
-        await SignInAsync(user.Id, user.Username, user.Email);
-        var response = new UserDto(user.Id, user.Username, user.Email);
+        var response = await userService.RegisterAsync(request, cancellationToken);
+        var registration = response.Registration;
+        await SignInAsync(registration.Id, registration.Username, registration.Email);
         return Created("/api/registrations/me", response);
     }
 

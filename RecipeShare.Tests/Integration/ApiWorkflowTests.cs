@@ -60,8 +60,26 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
                 Password = password
             });
         Assert.Equal(HttpStatusCode.Conflict, duplicateAccountResponse.StatusCode);
-        var account = await registerResponse.Content.ReadFromJsonAsync<UserDto>();
-        Assert.NotNull(account);
+        var registration = await registerResponse.Content
+            .ReadFromJsonAsync<CreateRegistrationResponse>();
+        Assert.NotNull(registration);
+        var account = new UserDto(
+            registration.Registration.Id,
+            registration.Registration.Username,
+            registration.Registration.Email);
+
+        var jobStatusResponse = await _client.GetAsync($"/jobs/{registration.JobId}");
+        Assert.Equal(HttpStatusCode.OK, jobStatusResponse.StatusCode);
+        var jobStatus = await jobStatusResponse.Content.ReadFromJsonAsync<JobStatusDto>();
+        Assert.Equal(registration.JobId, jobStatus?.JobId);
+        Assert.Contains(
+            jobStatus?.Status,
+            new[] { "Pending", "Processing", "Done", "Failed", "Cancelled" });
+        var missingJobResponse = await _client.GetAsync($"/jobs/{Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, missingJobResponse.StatusCode);
+        Assert.Equal(
+            "application/problem+json",
+            missingJobResponse.Content.Headers.ContentType?.MediaType);
 
         var categoryId = await SeedCategoryAsync("Dinner");
         var invalidRecipeResponse = await _client.PostAsJsonAsync(
@@ -89,12 +107,16 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
                 Ingredients = "Carrots, potatoes, herbs",
                 Instructions = "Roast until tender.",
                 CookingTimeInMinutes = 35,
-                CategoryId = categoryId
+                CategoryId = categoryId,
+                Location = "Test kitchen"
             });
         Assert.Equal(HttpStatusCode.Created, createResponse.StatusCode);
         var recipe = await createResponse.Content.ReadFromJsonAsync<RecipeDto>();
         Assert.NotNull(recipe);
         Assert.Equal(account.Username, recipe.AuthorUsername);
+        Assert.Equal("Test kitchen", recipe.Location);
+        Assert.Equal(40.7128, recipe.Latitude);
+        Assert.Equal(-74.006, recipe.Longitude);
 
         using var otherClient = factory.CreateClient(new WebApplicationFactoryClientOptions
         {

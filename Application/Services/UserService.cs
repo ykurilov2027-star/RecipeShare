@@ -8,9 +8,12 @@ namespace RecipeShare.Application.Services;
 
 public sealed class UserService(
     IUserRepository userRepository,
-    IPasswordHasher<User> passwordHasher)
+    IPasswordHasher<User> passwordHasher,
+    IBackgroundTaskQueue backgroundTaskQueue,
+    IJobStatusStore jobStatusStore,
+    IRegistrationConfirmationSender confirmationSender)
 {
-    public async Task<User> RegisterAsync(
+    public async Task<CreateRegistrationResponse> RegisterAsync(
         RegisterUserRequest request,
         CancellationToken cancellationToken)
     {
@@ -36,7 +39,34 @@ public sealed class UserService(
         user.PasswordHash = passwordHasher.HashPassword(user, request.Password);
         await userRepository.AddAsync(user, cancellationToken);
 
-        return user;
+        var registration = new RegistrationDto(user.Id, user.Username, user.Email);
+        var jobId = Guid.NewGuid();
+        jobStatusStore.SetStatus(jobId, BackgroundJobStatus.Pending);
+        await backgroundTaskQueue.QueueAsync(
+            async jobCancellationToken =>
+            {
+                jobStatusStore.SetStatus(jobId, BackgroundJobStatus.Processing);
+                try
+                {
+                    await confirmationSender.SendConfirmationAsync(
+                        registration,
+                        jobCancellationToken);
+                    jobStatusStore.SetStatus(jobId, BackgroundJobStatus.Done);
+                }
+                catch (OperationCanceledException)
+                {
+                    jobStatusStore.SetStatus(jobId, BackgroundJobStatus.Cancelled);
+                    throw;
+                }
+                catch
+                {
+                    jobStatusStore.SetStatus(jobId, BackgroundJobStatus.Failed);
+                    throw;
+                }
+            },
+            cancellationToken);
+
+        return new CreateRegistrationResponse(registration, jobId);
     }
 
     public async Task<User?> AuthenticateAsync(

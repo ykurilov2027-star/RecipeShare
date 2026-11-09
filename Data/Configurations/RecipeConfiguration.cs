@@ -10,6 +10,12 @@ public sealed class RecipeConfiguration : IEntityTypeConfiguration<Recipe>
     {
         builder.Property(recipe => recipe.CoverImagePath)
             .HasMaxLength(255);
+        builder.Property(recipe => recipe.Location)
+            .HasMaxLength(500);
+        builder.Property(recipe => recipe.Latitude)
+            .HasPrecision(10, 7);
+        builder.Property(recipe => recipe.Longitude)
+            .HasPrecision(10, 7);
         builder.HasOne(recipe => recipe.Author)
             .WithMany(user => user.Recipes)
             .HasForeignKey(recipe => recipe.AuthorId)

@@ -7,6 +7,7 @@ namespace RecipeShare.Application.Services;
 
 public sealed class RecipeService(
     IRecipeRepository recipeRepository,
+    IGeocodingService geocodingService,
     ICoverImageStorage coverImageStorage,
     CoverImageUploadValidator coverImageUploadValidator)
 {
@@ -93,7 +94,12 @@ public sealed class RecipeService(
             request.Instructions,
             request.CookingTimeInMinutes,
             request.CategoryId);
-        return await recipeRepository.AddRecipeAsync(request, authorId, cancellationToken)
+        var coordinates = await GeocodeLocationAsync(request.Location, cancellationToken);
+        return await recipeRepository.AddRecipeAsync(
+            request,
+            authorId,
+            coordinates,
+            cancellationToken)
             ?? throw new NotFoundException($"Category {request.CategoryId} was not found.");
     }
 
@@ -110,14 +116,23 @@ public sealed class RecipeService(
             request.Instructions,
             request.CookingTimeInMinutes,
             request.CategoryId);
+        var coordinates = await GeocodeLocationAsync(request.Location, cancellationToken);
         return await recipeRepository.UpdateRecipeAsync(
             recipeId,
             authorId,
             request,
+            coordinates,
             cancellationToken)
             ?? throw new NotFoundException(
                 $"Recipe {recipeId} or category {request.CategoryId} was not found.");
     }
+
+    private Task<Coordinates?> GeocodeLocationAsync(
+        string? location,
+        CancellationToken cancellationToken) =>
+        string.IsNullOrWhiteSpace(location)
+            ? Task.FromResult<Coordinates?>(null)
+            : geocodingService.GeocodeAsync(location.Trim(), cancellationToken);
 
     public async Task SetFavoriteAsync(
         int recipeId,

@@ -11,11 +11,15 @@ Content-Type: application/json
   "ingredients": "Carrots, potatoes, olive oil, fresh herbs",
   "instructions": "Season the vegetables and roast until tender.",
   "cookingTimeInMinutes": 45,
-  "categoryId": 1
+  "categoryId": 1,
+  "location": "Kyiv, Ukraine"
 }
 
 ### Get current account
 GET {{baseUrl}}/api/registrations/me
+
+### Get a background job status
+GET {{baseUrl}}/jobs/00000000-0000-0000-0000-000000000000
 
 ### Get recipes
 GET {{baseUrl}}/api/recipes

@@ -81,7 +81,12 @@ public abstract class IntegrationTestBase(
                 Password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24))
             });
         registrationResponse.EnsureSuccessStatusCode();
-        return (await registrationResponse.Content.ReadFromJsonAsync<UserDto>())!;
+        var registration = (await registrationResponse.Content
+            .ReadFromJsonAsync<CreateRegistrationResponse>())!;
+        return new UserDto(
+            registration.Registration.Id,
+            registration.Registration.Username,
+            registration.Registration.Email);
     }
 
     protected async Task<int> CountRecipesAsync()

@@ -13,6 +13,8 @@ using RecipeShare.Infrastructure.Persistence.Repositories;
 using RecipeShare.Infrastructure.Storage;
 using RecipeShare.Options;
 using RecipeShare.Application.Options;
+using RecipeShare.Api.BackgroundTasks;
+using RecipeShare.Infrastructure.Geocoding;
 using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -83,6 +85,29 @@ builder.Services.AddOptions<DatabaseOptions>()
         "ConnectionStrings:DefaultConnection must not be empty.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<GeocodingOptions>()
+    .Bind(builder.Configuration.GetSection(GeocodingOptions.SectionName))
+    .Validate(
+        options => Uri.TryCreate(options.BaseUrl, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp),
+        "Geoapify:BaseUrl must be an absolute HTTP or HTTPS URL.")
+    .Validate(options => !string.IsNullOrWhiteSpace(options.ApiKey), "Geoapify:ApiKey must not be empty.")
+    .Validate(options => options.TimeoutSeconds is > 0 and <= 60, "Geoapify:TimeoutSeconds must be between 1 and 60.")
+    .Validate(options => options.CacheDurationMinutes > 0, "Geoapify:CacheDurationMinutes must be positive.")
+    .Validate(options => options.NegativeCacheDurationMinutes > 0, "Geoapify:NegativeCacheDurationMinutes must be positive.")
+    .Validate(options => options.CacheSize > 0, "Geoapify:CacheSize must be positive.")
+    .ValidateOnStart();
+
+builder.Services.AddMemoryCache(options =>
+    options.SizeLimit =
+        builder.Configuration.GetValue<int?>("Geoapify:CacheSize") ??
+        new GeocodingOptions().CacheSize);
+builder.Services.AddHttpClient<IGeocodingService, GeoapifyGeocodingService>((serviceProvider, client) =>
+{
+    var options = serviceProvider.GetRequiredService<IOptions<GeocodingOptions>>().Value;
+    client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds);
+});
+
 builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
     options.UseSqlite(
         serviceProvider.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
@@ -90,6 +115,10 @@ builder.Services.AddScoped<IRecipeRepository, RecipeRepository>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<RecipeService>();
 builder.Services.AddScoped<UserService>();
+builder.Services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();
+builder.Services.AddSingleton<IJobStatusStore, InMemoryJobStatusStore>();
+builder.Services.AddSingleton<IRegistrationConfirmationSender, LoggingRegistrationConfirmationSender>();
+builder.Services.AddHostedService<BackgroundTaskWorker>();
 builder.Services.AddScoped<ICoverImageStorage, LocalCoverImageStorage>();
 builder.Services.AddScoped<CoverImageUploadValidator>();
 
