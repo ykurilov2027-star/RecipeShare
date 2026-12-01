@@ -1,0 +1,55 @@
+using RecipeShare.Api.Middleware;
+using RecipeShare.Infrastructure.Persistence;
+
+namespace RecipeShare.Api.Configuration;
+
+public static class WebApplicationExtensions
+{
+    public static async Task<bool> SeedPerformanceDataIfRequestedAsync(this WebApplication app)
+    {
+        if (!app.Configuration.GetValue<bool>("PerformanceSeed:Enabled"))
+        {
+            return false;
+        }
+
+        if (!app.Environment.IsDevelopment())
+        {
+            throw new InvalidOperationException(
+                "Performance data can be seeded only in the Development environment.");
+        }
+
+        using var scope = app.Services.CreateScope();
+        var seeder = scope.ServiceProvider.GetRequiredService<PerformanceDataSeeder>();
+        var recipeCount = app.Configuration.GetValue("PerformanceSeed:RecipeCount", 100_000);
+        var batchSize = app.Configuration.GetValue("PerformanceSeed:BatchSize", 2_000);
+        var reset = app.Configuration.GetValue<bool>("PerformanceSeed:Reset");
+
+        await seeder.SeedAsync(recipeCount, batchSize, reset);
+        return true;
+    }
+
+    public static WebApplication UseRecipeSharePipeline(this WebApplication app)
+    {
+        app.UseMiddleware<ExceptionHandlingMiddleware>();
+        app.UseStatusCodePages();
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+        app.UseAuthentication();
+
+        if (app.Environment.IsDevelopment())
+        {
+            app.UseSwagger();
+            app.UseSwaggerUI(options =>
+                options.SwaggerEndpoint("/swagger/v1/swagger.json", "RecipeShare API v1"));
+        }
+
+        app.UseAuthorization();
+        app.MapControllers();
+        app.MapFallback(
+            "/api/{**path}",
+            () => Results.Problem(statusCode: StatusCodes.Status404NotFound));
+        app.MapFallbackToFile("{*path:nonfile}", "index.html");
+
+        return app;
+    }
+}

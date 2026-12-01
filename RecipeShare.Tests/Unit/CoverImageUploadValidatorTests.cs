@@ -56,6 +56,20 @@ public sealed class CoverImageUploadValidatorTests
         await validator.ValidateAsync(file.Object, CancellationToken.None);
     }
 
+    [Fact]
+    public async Task ValidateAsync_WhenJpegSignatureIsValid_CompletesSuccessfully()
+    {
+        var validator = new CoverImageUploadValidator(
+            Microsoft.Extensions.Options.Options.Create(new FileStorageOptions()));
+        var file = CreateFile(
+            4,
+            "cover.jpg",
+            "image/jpeg",
+            [0xff, 0xd8, 0xff, 0xe0]);
+
+        await validator.ValidateAsync(file.Object, CancellationToken.None);
+    }
+
     private static Mock<IFormFile> CreateFile(
         long size,
         string fileName,

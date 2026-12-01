@@ -6,8 +6,10 @@ namespace RecipeShare.Application.Services;
 
 public sealed class CoverImageUploadValidator(IOptions<FileStorageOptions> options)
 {
+    private const long BytesPerMegabyte = 1024L * 1024L;
     private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
-    private readonly long _maxFileSizeBytes = (long)options.Value.MaxFileSizeMb * 1024 * 1024;
+    private static readonly byte[] JpegSignature = [0xff, 0xd8, 0xff];
+    private readonly long _maxFileSizeBytes = (long)options.Value.MaxFileSizeMb * BytesPerMegabyte;
 
     public async Task ValidateAsync(IFormFile file, CancellationToken cancellationToken)
     {
@@ -19,7 +21,7 @@ public sealed class CoverImageUploadValidator(IOptions<FileStorageOptions> optio
         if (file.Length > _maxFileSizeBytes)
         {
             throw new ArgumentException(
-                $"The uploaded image exceeds the {_maxFileSizeBytes / 1024 / 1024} MB size limit.",
+                $"The uploaded image exceeds the {_maxFileSizeBytes / BytesPerMegabyte} MB size limit.",
                 nameof(file));
         }
 
@@ -57,7 +59,8 @@ public sealed class CoverImageUploadValidator(IOptions<FileStorageOptions> optio
         var hasValidSignature = expectedContentType switch
         {
             "image/png" => bytesRead == PngSignature.Length && header.SequenceEqual(PngSignature),
-            "image/jpeg" => bytesRead >= 3 && header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff,
+            "image/jpeg" => bytesRead >= JpegSignature.Length &&
+                header.AsSpan(0, JpegSignature.Length).SequenceEqual(JpegSignature),
             _ => false
         };
         if (!hasValidSignature)

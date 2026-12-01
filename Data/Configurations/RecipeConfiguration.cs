@@ -20,5 +20,28 @@ public sealed class RecipeConfiguration : IEntityTypeConfiguration<Recipe>
             .WithMany(user => user.Recipes)
             .HasForeignKey(recipe => recipe.AuthorId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasIndex(recipe => new
+        {
+            recipe.CategoryId,
+            recipe.Title,
+            recipe.Id
+        });
+        builder.HasIndex(recipe => new
+        {
+            recipe.CategoryId,
+            recipe.CookingTimeInMinutes,
+            recipe.Id
+        });
+        builder.HasIndex(recipe => new
+        {
+            recipe.Title,
+            recipe.Id
+        });
+        builder.HasIndex(recipe => new
+        {
+            recipe.CookingTimeInMinutes,
+            recipe.Id
+        });
     }
 }

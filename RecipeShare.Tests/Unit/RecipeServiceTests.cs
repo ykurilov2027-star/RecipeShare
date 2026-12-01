@@ -290,6 +290,32 @@ public sealed class RecipeServiceTests
         storage.Verify(x => x.DeleteAsync("new.png", CancellationToken.None), Times.Once);
     }
 
+    [Fact]
+    public async Task UploadCover_WhenFileIsInvalid_RejectsBeforeSavingOrQueryingRepository()
+    {
+        var repository = new Mock<IRecipeRepository>();
+        var storage = new Mock<ICoverImageStorage>();
+        var service = CreateService(repository, storage);
+        var invalidFile = new Mock<IFormFile>();
+        invalidFile.SetupGet(value => value.Length).Returns(4);
+        invalidFile.SetupGet(value => value.FileName).Returns("cover.gif");
+        invalidFile.SetupGet(value => value.ContentType).Returns("image/gif");
+
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => service.UploadCoverImageAsync(999, 8, invalidFile.Object, CancellationToken.None));
+
+        storage.Verify(
+            x => x.SaveAsync(It.IsAny<IFormFile>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        repository.Verify(
+            x => x.UpdateCoverImagePathAsync(
+                It.IsAny<int>(),
+                It.IsAny<int>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     private static CreateRecipeRequest ValidRecipeRequest() => new()
     {
         Title = "Test recipe",

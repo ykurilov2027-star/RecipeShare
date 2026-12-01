@@ -55,8 +55,8 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         var descending = string.Equals(parameters.Order, "desc", StringComparison.OrdinalIgnoreCase);
         var orderedQuery = (parameters.SortBy?.ToLowerInvariant(), descending) switch
         {
-            ("categoryname", false) => query.OrderBy(recipe => recipe.Category == null ? string.Empty : recipe.Category.Name).ThenBy(recipe => recipe.Id),
-            ("categoryname", true) => query.OrderByDescending(recipe => recipe.Category == null ? string.Empty : recipe.Category.Name).ThenBy(recipe => recipe.Id),
+            ("categoryname", false) => query.OrderBy(recipe => recipe.Category!.Name).ThenBy(recipe => recipe.Id),
+            ("categoryname", true) => query.OrderByDescending(recipe => recipe.Category!.Name).ThenBy(recipe => recipe.Id),
             ("cookingtimeinminutes", false) => query.OrderBy(recipe => recipe.CookingTimeInMinutes).ThenBy(recipe => recipe.Id),
             ("cookingtimeinminutes", true) => query.OrderByDescending(recipe => recipe.CookingTimeInMinutes).ThenBy(recipe => recipe.Id),
             ("title", true) => query.OrderByDescending(recipe => recipe.Title).ThenBy(recipe => recipe.Id),
@@ -65,6 +65,8 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
 
         var skip = (int)Math.Min((long)(parameters.Page - 1) * parameters.PageSize, int.MaxValue);
         var items = await orderedQuery
+            .Skip(skip)
+            .Take(parameters.PageSize)
             .Select(recipe => new RecipeDto(
                 recipe.Id,
                 recipe.Title,
@@ -73,16 +75,14 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.Instructions,
                 recipe.CookingTimeInMinutes,
                 recipe.CategoryId,
-                recipe.Category == null ? string.Empty : recipe.Category.Name,
-                recipe.Author == null ? string.Empty : recipe.Author.Username,
+                recipe.Category!.Name,
+                recipe.Author!.Username,
                 recipe.FavoritedBy.Count,
                 currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
                     favorite.UserId == currentUserId.Value),
                 recipe.Location,
                 recipe.Latitude,
                 recipe.Longitude))
-            .Skip(skip)
-            .Take(parameters.PageSize)
             .ToListAsync(cancellationToken);
 
         return new PagedResult<RecipeDto>(items, parameters.Page, parameters.PageSize, totalCount);
@@ -103,8 +103,8 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.Instructions,
                 recipe.CookingTimeInMinutes,
                 recipe.CategoryId,
-                recipe.Category == null ? string.Empty : recipe.Category.Name,
-                recipe.Author == null ? string.Empty : recipe.Author.Username,
+                recipe.Category!.Name,
+                recipe.Author!.Username,
                 recipe.FavoritedBy.Count,
                 currentUserId.HasValue && recipe.FavoritedBy.Any(favorite =>
                     favorite.UserId == currentUserId.Value),
@@ -119,49 +119,29 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
         Coordinates? coordinates,
         CancellationToken cancellationToken)
     {
-        var category = await dbContext.Categories
-            .AsNoTracking()
-            .FirstOrDefaultAsync(category => category.Id == request.CategoryId, cancellationToken);
+        var category = await FindCategoryAsync(request.CategoryId, cancellationToken);
         if (category is null)
         {
             return null;
         }
 
-        var recipe = new Recipe
-        {
-            Title = request.Title.Trim(),
-            Description = request.Description.Trim(),
-            Ingredients = request.Ingredients.Trim(),
-            Instructions = request.Instructions.Trim(),
-            CookingTimeInMinutes = request.CookingTimeInMinutes,
-            CategoryId = request.CategoryId,
-            AuthorId = authorId,
-            Location = NormalizeLocation(request.Location),
-            Latitude = coordinates?.Latitude,
-            Longitude = coordinates?.Longitude
-        };
+        var recipe = new Recipe { AuthorId = authorId };
+        ApplyRecipeDetails(
+            recipe,
+            request.Title,
+            request.Description,
+            request.Ingredients,
+            request.Instructions,
+            request.CookingTimeInMinutes,
+            request.CategoryId,
+            request.Location,
+            coordinates);
 
         dbContext.Recipes.Add(recipe);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return new RecipeDto(
-            recipe.Id,
-            recipe.Title,
-            recipe.Description,
-            recipe.Ingredients,
-            recipe.Instructions,
-            recipe.CookingTimeInMinutes,
-            recipe.CategoryId,
-            category.Name,
-            await dbContext.Users.AsNoTracking()
-                .Where(user => user.Id == authorId)
-                .Select(user => user.Username)
-                .SingleAsync(cancellationToken),
-            0,
-            false,
-            recipe.Location,
-            recipe.Latitude,
-            recipe.Longitude);
+        var authorUsername = await GetAuthorUsernameAsync(authorId, cancellationToken);
+        return ToRecipeDto(recipe, category.Name, authorUsername, favoriteCount: 0, isFavorite: false);
     }
 
     public async Task<RecipeDto?> UpdateRecipeAsync(
@@ -180,26 +160,76 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             return null;
         }
 
-        var category = await dbContext.Categories
-            .AsNoTracking()
-            .FirstOrDefaultAsync(category => category.Id == request.CategoryId, cancellationToken);
+        var category = await FindCategoryAsync(request.CategoryId, cancellationToken);
         if (category is null)
         {
             return null;
         }
 
-        recipe.Title = request.Title.Trim();
-        recipe.Description = request.Description.Trim();
-        recipe.Ingredients = request.Ingredients.Trim();
-        recipe.Instructions = request.Instructions.Trim();
-        recipe.CookingTimeInMinutes = request.CookingTimeInMinutes;
-        recipe.CategoryId = request.CategoryId;
-        recipe.Location = NormalizeLocation(request.Location);
-        recipe.Latitude = coordinates?.Latitude;
-        recipe.Longitude = coordinates?.Longitude;
+        ApplyRecipeDetails(
+            recipe,
+            request.Title,
+            request.Description,
+            request.Ingredients,
+            request.Instructions,
+            request.CookingTimeInMinutes,
+            request.CategoryId,
+            request.Location,
+            coordinates);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        return new RecipeDto(
+        var authorUsername = await GetAuthorUsernameAsync(authorId, cancellationToken);
+        var favoriteCount = await dbContext.UserFavoriteRecipes.CountAsync(
+            favorite => favorite.RecipeId == recipe.Id,
+            cancellationToken);
+        var isFavorite = await dbContext.UserFavoriteRecipes.AnyAsync(
+            favorite => favorite.RecipeId == recipe.Id && favorite.UserId == authorId,
+            cancellationToken);
+
+        return ToRecipeDto(recipe, category.Name, authorUsername, favoriteCount, isFavorite);
+    }
+
+    private Task<Category?> FindCategoryAsync(int categoryId, CancellationToken cancellationToken) =>
+        dbContext.Categories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(category => category.Id == categoryId, cancellationToken);
+
+    private Task<string> GetAuthorUsernameAsync(int authorId, CancellationToken cancellationToken) =>
+        dbContext.Users
+            .AsNoTracking()
+            .Where(user => user.Id == authorId)
+            .Select(user => user.Username)
+            .SingleAsync(cancellationToken);
+
+    private static void ApplyRecipeDetails(
+        Recipe recipe,
+        string title,
+        string description,
+        string ingredients,
+        string instructions,
+        int cookingTimeInMinutes,
+        int categoryId,
+        string? location,
+        Coordinates? coordinates)
+    {
+        recipe.Title = title.Trim();
+        recipe.Description = description.Trim();
+        recipe.Ingredients = ingredients.Trim();
+        recipe.Instructions = instructions.Trim();
+        recipe.CookingTimeInMinutes = cookingTimeInMinutes;
+        recipe.CategoryId = categoryId;
+        recipe.Location = NormalizeLocation(location);
+        recipe.Latitude = coordinates?.Latitude;
+        recipe.Longitude = coordinates?.Longitude;
+    }
+
+    private static RecipeDto ToRecipeDto(
+        Recipe recipe,
+        string categoryName,
+        string authorUsername,
+        int favoriteCount,
+        bool isFavorite) =>
+        new(
             recipe.Id,
             recipe.Title,
             recipe.Description,
@@ -207,21 +237,13 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             recipe.Instructions,
             recipe.CookingTimeInMinutes,
             recipe.CategoryId,
-            category.Name,
-            await dbContext.Users.AsNoTracking()
-                .Where(user => user.Id == authorId)
-                .Select(user => user.Username)
-                .SingleAsync(cancellationToken),
-            await dbContext.UserFavoriteRecipes.CountAsync(
-                favorite => favorite.RecipeId == recipe.Id,
-                cancellationToken),
-            await dbContext.UserFavoriteRecipes.AnyAsync(
-                favorite => favorite.RecipeId == recipe.Id && favorite.UserId == authorId,
-                cancellationToken),
+            categoryName,
+            authorUsername,
+            favoriteCount,
+            isFavorite,
             recipe.Location,
             recipe.Latitude,
             recipe.Longitude);
-    }
 
     private static string? NormalizeLocation(string? location) =>
         string.IsNullOrWhiteSpace(location) ? null : location.Trim();

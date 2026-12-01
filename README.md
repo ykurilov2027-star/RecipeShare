@@ -67,3 +67,67 @@ dotnet ef database update
 ```powershell
 dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests" /p:CollectCoverage=true
 ```
+
+## Оптимізація запитів та індекси (Практична робота 11)
+
+### Підготовка набору даних для вимірювань (`PerformanceDataSeeder`)
+
+Клас `PerformanceDataSeeder` (`Infrastructure/Persistence/PerformanceDataSeeder.cs`) призначений **лише для середовища `Development`** (у інших середовищах запуск із `PerformanceSeed:Enabled=true` завершується `InvalidOperationException`). Він створює 10 категорій із префіксом `"Performance data "` та 100 000 рецептів пакетами по 2 000 із `ChangeTracker.Clear()`, не викликає зовнішній сервіс геокодування Geoapify, вимикає журналювання SQL-команд під час заповнення та виконує `ANALYZE "Recipes";`.
+
+```powershell
+# Початкове заповнення (100 000 рецептів)
+dotnet run --project RecipeShare.csproj -- --PerformanceSeed:Enabled=true --PerformanceSeed:RecipeCount=100000 --PerformanceSeed:BatchSize=2000
+
+# Заміна раніше згенерованих тестових даних без видалення звичайних рецептів
+dotnet run --project RecipeShare.csproj -- --PerformanceSeed:Enabled=true --PerformanceSeed:RecipeCount=100000 --PerformanceSeed:BatchSize=2000 --PerformanceSeed:Reset=true
+```
+
+### Форми запитів та складені індекси
+
+Для `GET /api/recipes` найважливішими є вибірки з фільтрацією за `CategoryId` або без неї та сортуванням за `Title` чи `CookingTimeInMinutes` зі стабільним tie-breaker `Id` і пагінацією (`LIMIT`/`OFFSET`). Міграція `AddRecipeQueryIndexes` (`Data/Configurations/RecipeConfiguration.cs`) замінює одиничний convention-індекс `IX_Recipes_CategoryId` на складені B-tree індекси:
+
+- `IX_Recipes_CategoryId_Title_Id` (`"CategoryId", "Title", "Id"`) — обслуговує `WHERE "CategoryId" = ? ORDER BY "Title", "Id" LIMIT ...` та покриває перевірку `CategoryId` за правилом лівого префікса;
+- `IX_Recipes_CategoryId_CookingTimeInMinutes_Id` (`"CategoryId", "CookingTimeInMinutes", "Id"`) — обслуговує `WHERE "CategoryId" = ? ORDER BY "CookingTimeInMinutes", "Id" LIMIT ...`;
+- `IX_Recipes_Title_Id` (`"Title", "Id"`) — обслуговує загальний каталог `ORDER BY "Title", "Id" LIMIT ...`;
+- `IX_Recipes_CookingTimeInMinutes_Id` (`"CookingTimeInMinutes", "Id"`) — обслуговує загальний каталог `ORDER BY "CookingTimeInMinutes", "Id" LIMIT ...`.
+
+### Чотири механізми оптимізації в `RecipeRepository`
+
+1. **Складені індекси** — прибирають повне сканування (`SCAN Recipes` / `Seq Scan`) та окреме сортування (`USE TEMP B-TREE FOR ORDER BY` / `Sort`) у цільових запитах списку.
+2. **Проєкція через `Select` після `Skip`/`Take`** — `GetPagedAsync` спочатку обмежує сторінку, а вже потім приєднує `Categories`, `Users` (`INNER JOIN` для обов’язкових FK) та обчислює `FavoriteCount` / `IsFavorite` на стороні БД без `Include(...)`.
+3. **`AsNoTracking()`** — вимикає відстеження змін EF Core для всіх запитів читання (`GetCategoriesAsync`, `GetPagedAsync`, `GetByIdAsync`, `GetCoverImagePathAsync`, методів `UserRepository`).
+4. **Обмеження сторінки** — `RecipeQueryParameters.PageSize` обмежено `[Range(1, 100)]` (`pageSize=101` повертає `400 Bad Request`).
+
+### Перевірка плану виконання (SQLite / PostgreSQL)
+
+Для локальної SQLite-бази фактичний план перевіряється через `EXPLAIN QUERY PLAN`, а для PostgreSQL — через `EXPLAIN (ANALYZE, BUFFERS)`:
+
+```sql
+EXPLAIN QUERY PLAN
+SELECT "Id", "Title", "CookingTimeInMinutes", "CategoryId"
+FROM "Recipes"
+WHERE "CategoryId" = 1
+ORDER BY "Title", "Id"
+LIMIT 20 OFFSET 0;
+```
+
+На вимірюванні 100 000 записів у локальному SQLite (конкретний час залежить від машини, диска й кешу):
+
+- `WHERE "CategoryId" = 1 ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SEARCH ... USING INDEX IX_Recipes_CategoryId` + `USE TEMP B-TREE FOR ORDER BY` (~19.72 мс); після — `SEARCH ... USING INDEX IX_Recipes_CategoryId_Title_Id` без тимчасового сортування (~0.04 мс).
+- `ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SCAN Recipes` + `USE TEMP B-TREE FOR ORDER BY` (~24.83 мс); після — `SCAN Recipes USING INDEX IX_Recipes_Title_Id` (~0.02 мс).
+
+> Примітка: пошук підрядка `?search=...` (`Contains` / `LIKE '%...%'`) не прискорюється звичайним B-tree, а `OFFSET` на далеких сторінках та `COUNT(*)` без фільтрів залишаються природними обмеженнями offset-пагінації без зміни HTTP-контракту.
+
+## Архітектура запуску та рефакторинг (Практична робота 12)
+
+Код запуску та повторювані фрагменти впорядковано без зміни HTTP-контракту, статусів, порядку перевірок чи послідовності middleware:
+
+- **Декомпозиція `Program.cs`** (`Api/Configuration/`):
+  - `ApiDocumentationExtensions.AddRecipeShareDocumentation` — налаштування OpenAPI/Swagger і підключення XML-коментарів;
+  - `ServiceCollectionExtensions.AddRecipeShareServices` — групування реєстрацій (контролери, cookie-аутентифікація, валідація опцій, геокодування, `AppDbContext` із відкладеним читанням рядка підключення через `serviceProvider`, прикладні сервіси);
+  - `WebApplicationExtensions.SeedPerformanceDataIfRequestedAsync` і `UseRecipeSharePipeline` — режим заповнення в `Development` і точний порядок middleware (`ExceptionHandlingMiddleware` → `StatusCodePages` → `DefaultFiles` → `StaticFiles` → `Authentication` → Swagger у `Development` → `Authorization` → `MapControllers` → `MapFallback`).
+- **Винесення повторюваних дій (DRY / Extract Method)**:
+  - `RecipeService`: спільний приватний метод `ValidateAndGeocodeAsync` для `CreateRecipeAsync` та `UpdateRecipeAsync`, а також `RollbackUploadedCoverAsync` у `UploadCoverImageAsync` зі збереженням порядку «перевірка файлу → запис на диск → оновлення БД → відкат у разі помилки».
+  - `RecipeRepository`: приватні методи `FindCategoryAsync`, `GetAuthorUsernameAsync`, `ApplyRecipeDetails` та `ToRecipeDto` для усунення дублювання між `AddRecipeAsync` і `UpdateRecipeAsync`.
+  - `CoverImageUploadValidator`: іменовані константи `BytesPerMegabyte` і `JpegSignature` замість «магічних чисел».
+

@@ -82,7 +82,13 @@ namespace RecipeShare.Migrations
 
                     b.HasIndex("AuthorId");
 
-                    b.HasIndex("CategoryId");
+                    b.HasIndex("CookingTimeInMinutes", "Id");
+
+                    b.HasIndex("Title", "Id");
+
+                    b.HasIndex("CategoryId", "CookingTimeInMinutes", "Id");
+
+                    b.HasIndex("CategoryId", "Title", "Id");
 
                     b.ToTable("Recipes");
                 });

@@ -38,24 +38,28 @@ public sealed class RecipeService(
         }
         catch (Exception updateException)
         {
-            try
-            {
-                await coverImageStorage.DeleteAsync(storedPath, CancellationToken.None);
-            }
-            catch (Exception cleanupException)
-            {
-                throw new AggregateException(
-                    "Updating the recipe cover failed and the uploaded file could not be removed.",
-                    updateException,
-                    cleanupException);
-            }
-
+            await RollbackUploadedCoverAsync(storedPath, updateException);
             throw;
         }
 
         if (update.PreviousPath is not null)
         {
             await coverImageStorage.DeleteAsync(update.PreviousPath, CancellationToken.None);
+        }
+    }
+
+    private async Task RollbackUploadedCoverAsync(string storedPath, Exception updateException)
+    {
+        try
+        {
+            await coverImageStorage.DeleteAsync(storedPath, CancellationToken.None);
+        }
+        catch (Exception cleanupException)
+        {
+            throw new AggregateException(
+                "Updating the recipe cover failed and the uploaded file could not be removed.",
+                updateException,
+                cleanupException);
         }
     }
 
@@ -87,14 +91,15 @@ public sealed class RecipeService(
         int authorId,
         CancellationToken cancellationToken)
     {
-        ValidateRecipeRequest(
+        var coordinates = await ValidateAndGeocodeAsync(
             request.Title,
             request.Description,
             request.Ingredients,
             request.Instructions,
             request.CookingTimeInMinutes,
-            request.CategoryId);
-        var coordinates = await GeocodeLocationAsync(request.Location, cancellationToken);
+            request.CategoryId,
+            request.Location,
+            cancellationToken);
         return await recipeRepository.AddRecipeAsync(
             request,
             authorId,
@@ -109,14 +114,15 @@ public sealed class RecipeService(
         UpdateRecipeRequest request,
         CancellationToken cancellationToken)
     {
-        ValidateRecipeRequest(
+        var coordinates = await ValidateAndGeocodeAsync(
             request.Title,
             request.Description,
             request.Ingredients,
             request.Instructions,
             request.CookingTimeInMinutes,
-            request.CategoryId);
-        var coordinates = await GeocodeLocationAsync(request.Location, cancellationToken);
+            request.CategoryId,
+            request.Location,
+            cancellationToken);
         return await recipeRepository.UpdateRecipeAsync(
             recipeId,
             authorId,
@@ -125,6 +131,26 @@ public sealed class RecipeService(
             cancellationToken)
             ?? throw new NotFoundException(
                 $"Recipe {recipeId} or category {request.CategoryId} was not found.");
+    }
+
+    private Task<Coordinates?> ValidateAndGeocodeAsync(
+        string title,
+        string description,
+        string ingredients,
+        string instructions,
+        int cookingTimeInMinutes,
+        int categoryId,
+        string? location,
+        CancellationToken cancellationToken)
+    {
+        ValidateRecipeRequest(
+            title,
+            description,
+            ingredients,
+            instructions,
+            cookingTimeInMinutes,
+            categoryId);
+        return GeocodeLocationAsync(location, cancellationToken);
     }
 
     private Task<Coordinates?> GeocodeLocationAsync(

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -207,6 +208,86 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
             "/api/registrations/login",
             new SignInRequest { Login = account.Email, Password = password });
         Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+
+        var sortedByTimeResponse = await _client.GetAsync(
+            $"/api/recipes?categoryId={categoryId}&sortBy=cookingTimeInMinutes&order=asc&page=1&pageSize=20");
+        Assert.Equal(HttpStatusCode.OK, sortedByTimeResponse.StatusCode);
+        var sortedByTime = await sortedByTimeResponse.Content.ReadFromJsonAsync<PagedResult<RecipeDto>>();
+        Assert.NotNull(sortedByTime);
+        Assert.Single(sortedByTime.Items);
+        Assert.Equal(2, sortedByTime.Items[0].FavoriteCount);
+    }
+
+    [Fact]
+    public void PerformanceSeed_OutsideDevelopment_ThrowsInvalidOperationException()
+    {
+        using var nonDevFactory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Production");
+            builder.UseSetting("PerformanceSeed:Enabled", "true");
+        });
+
+        Assert.Throws<InvalidOperationException>(() => nonDevFactory.CreateClient());
+    }
+
+    [Fact]
+    public async Task Swagger_IsAvailableInDevelopmentWithXmlComments_AndDisabledInProduction()
+    {
+        using var devFactory = factory.WithWebHostBuilder(builder =>
+            builder.UseEnvironment("Development"));
+        using var devClient = devFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+
+        var devSwaggerResponse = await devClient.GetAsync("/swagger/v1/swagger.json");
+        Assert.Equal(HttpStatusCode.OK, devSwaggerResponse.StatusCode);
+        var swaggerJson = await devSwaggerResponse.Content.ReadAsStringAsync();
+        using var swaggerDoc = JsonDocument.Parse(swaggerJson);
+        Assert.Equal(
+            "RecipeShare API",
+            swaggerDoc.RootElement.GetProperty("info").GetProperty("title").GetString());
+        Assert.Equal(
+            "v1",
+            swaggerDoc.RootElement.GetProperty("info").GetProperty("version").GetString());
+        Assert.Contains(
+            "Gets a filtered and paginated list of recipes.",
+            swaggerJson,
+            StringComparison.Ordinal);
+
+        using var prodFactory = factory.WithWebHostBuilder(builder =>
+            builder.UseEnvironment("Production"));
+        using var prodClient = prodFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+
+        var prodSwaggerResponse = await prodClient.GetAsync("/swagger/v1/swagger.json");
+        Assert.NotEqual(
+            "application/json",
+            prodSwaggerResponse.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task MissingRecipeAndUnknownApiRoute_ReturnProblemDetailsNotFound()
+    {
+        var missingRecipeResponse = await _client.GetAsync("/api/recipes/2147483647");
+        Assert.Equal(HttpStatusCode.NotFound, missingRecipeResponse.StatusCode);
+        Assert.Equal(
+            "application/problem+json",
+            missingRecipeResponse.Content.Headers.ContentType?.MediaType);
+        using var problemDoc = await JsonDocument.ParseAsync(
+            await missingRecipeResponse.Content.ReadAsStreamAsync());
+        Assert.Equal(404, problemDoc.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal(
+            "Recipe 2147483647 was not found.",
+            problemDoc.RootElement.GetProperty("detail").GetString());
+
+        var unknownRouteResponse = await _client.GetAsync("/api/nonexistent-endpoint");
+        Assert.Equal(HttpStatusCode.NotFound, unknownRouteResponse.StatusCode);
+        Assert.Equal(
+            "application/problem+json",
+            unknownRouteResponse.Content.Headers.ContentType?.MediaType);
     }
 
     private async Task<int> SeedCategoryAsync(string name)
