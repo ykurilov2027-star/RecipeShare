@@ -12,7 +12,14 @@ public class User
 
     public string NormalizedEmail { get; set; } = string.Empty;
 
+    public string? DisplayName { get; set; }
+
     public string PasswordHash { get; set; } = string.Empty;
+
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    public ICollection<UserRoleAssignment> Roles { get; set; } =
+        new List<UserRoleAssignment>();
 
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 

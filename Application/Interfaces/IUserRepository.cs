@@ -11,6 +11,10 @@ public interface IUserRepository
 
     Task AddAsync(User user, CancellationToken cancellationToken);
 
+    Task<User?> GetByNormalizedEmailAsync(
+        string normalizedEmail,
+        CancellationToken cancellationToken = default);
+
     Task<User?> GetByNormalizedLoginAsync(
         string normalizedLogin,
         CancellationToken cancellationToken);

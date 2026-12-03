@@ -21,6 +21,15 @@ public static class ApiDocumentationExtensions
             var xmlFile = $"{applicationName}.xml";
             var xmlPath = Path.Combine(AppContext.BaseDirectory, xmlFile);
             options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
+
+            options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+            {
+                Type = SecuritySchemeType.Http,
+                Scheme = "bearer",
+                BearerFormat = "JWT",
+                Description = "Paste the access token returned by POST /auth/login."
+            });
+            options.OperationFilter<BearerSecurityOperationFilter>();
         });
 
         return services;

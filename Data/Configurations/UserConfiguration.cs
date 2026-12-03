@@ -20,10 +20,18 @@ public sealed class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(user => user.NormalizedEmail)
             .HasMaxLength(320)
             .IsRequired();
+        builder.Property(user => user.DisplayName)
+            .HasMaxLength(80);
         builder.Property(user => user.PasswordHash)
             .HasMaxLength(500)
             .IsRequired();
+        builder.Property(user => user.CreatedAt)
+            .IsRequired();
         builder.HasIndex(user => user.NormalizedUsername).IsUnique();
         builder.HasIndex(user => user.NormalizedEmail).IsUnique();
+        builder.HasMany(user => user.Roles)
+            .WithOne()
+            .HasForeignKey(assignment => assignment.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

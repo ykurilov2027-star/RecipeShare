@@ -26,6 +26,9 @@ public sealed class RecipeShareWebApplicationFactory
         builder.UseSetting("FileStorage:UploadPath", _uploadPath);
         builder.UseSetting("FileStorage:MaxFileSizeMb", "5");
         builder.UseSetting("Geoapify:ApiKey", "integration-test-key");
+        builder.UseSetting("Jwt:Issuer", "recipeshare");
+        builder.UseSetting("Jwt:ExpiryMinutes", "15");
+        builder.UseSetting("Jwt:Secret", "test-only-signing-secret-with-at-least-64-bytes-for-hs256-and-hs512-tests");
         builder.ConfigureTestServices(services =>
         {
             services.RemoveAll<IRegistrationConfirmationSender>();

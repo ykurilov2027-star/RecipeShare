@@ -74,7 +74,8 @@ public sealed class RegistrationsController(UserService userService) : Controlle
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<ActionResult<UserDto>> Me(CancellationToken cancellationToken)
     {
-        if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId))
+        var userIdValue = User.FindFirstValue("sub") ?? User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!int.TryParse(userIdValue, out var userId))
         {
             return NoContent();
         }

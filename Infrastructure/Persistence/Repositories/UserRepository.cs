@@ -31,18 +31,34 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
         }
     }
 
+    public Task<User?> GetByNormalizedEmailAsync(
+        string normalizedEmail,
+        CancellationToken cancellationToken = default) =>
+        dbContext.Users
+            .AsNoTracking()
+            .Include(user => user.Roles)
+            .SingleOrDefaultAsync(
+                user => user.NormalizedEmail == normalizedEmail,
+                cancellationToken);
+
     public Task<User?> GetByNormalizedLoginAsync(
         string normalizedLogin,
         CancellationToken cancellationToken) =>
-        dbContext.Users.AsNoTracking().FirstOrDefaultAsync(
-            user => user.NormalizedUsername == normalizedLogin ||
-                user.NormalizedEmail == normalizedLogin,
-            cancellationToken);
+        dbContext.Users
+            .AsNoTracking()
+            .Include(user => user.Roles)
+            .FirstOrDefaultAsync(
+                user => user.NormalizedUsername == normalizedLogin ||
+                    user.NormalizedEmail == normalizedLogin,
+                cancellationToken);
 
     public Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken) =>
-        dbContext.Users.AsNoTracking().FirstOrDefaultAsync(
-            user => user.Id == id,
-            cancellationToken);
+        dbContext.Users
+            .AsNoTracking()
+            .Include(user => user.Roles)
+            .FirstOrDefaultAsync(
+                user => user.Id == id,
+                cancellationToken);
 
     private static bool IsUniqueConstraintViolation(DbUpdateException exception)
     {
@@ -55,8 +71,17 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
             return true;
         }
 
-        return exception.InnerException?.GetType()
-            .GetProperty("SqlState")?
-            .GetValue(exception.InnerException) is string { } sqlState && sqlState == "23505";
+        var inner = exception.InnerException;
+        if (inner is null)
+        {
+            return false;
+        }
+
+        var innerType = inner.GetType();
+        var sqlState = innerType.GetProperty("SqlState")?.GetValue(inner) as string;
+        var constraintName = innerType.GetProperty("ConstraintName")?.GetValue(inner) as string;
+
+        return sqlState == "23505" &&
+            constraintName is "IX_Users_NormalizedEmail" or "IX_Users_NormalizedUsername";
     }
 }

@@ -1,0 +1,592 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Tokens;
+using RecipeShare.Application.DTOs;
+using RecipeShare.Data;
+using RecipeShare.Models;
+using Xunit;
+
+namespace RecipeShare.Tests.Integration;
+
+public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
+    : IClassFixture<SqliteApiTestFactory>, IAsyncLifetime
+{
+    private const string TestSecret = "test-only-signing-secret-with-at-least-64-bytes-for-hs256-and-hs512-tests";
+    private const string TestIssuer = "recipeshare";
+
+    private HttpClient _client = null!;
+
+    public async Task InitializeAsync()
+    {
+        _client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        await factory.ResetDatabaseAsync();
+    }
+
+    public Task DisposeAsync()
+    {
+        _client.Dispose();
+        return Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Register_CreatesNormalizedBcryptUserWithMemberRole_AndRejectsDuplicates()
+    {
+        var response = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "student14",
+            email = "STUDENT14@example.com",
+            password = "DemoPassword14",
+            displayName = "  Оксана Коваль  ",
+            roles = new[] { "Admin" }
+        });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var rawJson = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("passwordHash", rawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("accessToken", rawJson, StringComparison.OrdinalIgnoreCase);
+
+        var profile = JsonSerializer.Deserialize<AuthUserDto>(
+            rawJson,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.NotNull(profile);
+        Assert.Equal("student14", profile.Username);
+        Assert.Equal("student14@example.com", profile.Email);
+        Assert.Equal("Оксана Коваль", profile.DisplayName);
+        Assert.Equal(["Member"], profile.Roles);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var savedUser = await dbContext.Users
+                .Include(user => user.Roles)
+                .SingleAsync(user => user.Id == profile.Id);
+
+            Assert.Equal("student14@example.com", savedUser.Email);
+            Assert.StartsWith("$2", savedUser.PasswordHash, StringComparison.Ordinal);
+            Assert.Contains("$12$", savedUser.PasswordHash, StringComparison.Ordinal);
+            Assert.Equal(60, savedUser.PasswordHash.Length);
+            Assert.Single(savedUser.Roles);
+        }
+
+        var duplicateResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "other14",
+            email = "student14@example.com",
+            password = "DemoPassword14"
+        });
+
+        Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
+        Assert.Equal(
+            "application/problem+json",
+            duplicateResponse.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task Register_WithoutDisplayName_UsesUsername_AndRejectsBlankOrTooLongDisplayName()
+    {
+        var response = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "taras_cook",
+            email = "taras@example.com",
+            password = "DemoPassword14"
+        });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var profile = await response.Content.ReadFromJsonAsync<AuthUserDto>();
+        Assert.NotNull(profile);
+        Assert.Equal("taras_cook", profile.DisplayName);
+
+        var blankDisplayResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "blank_user",
+            email = "blank@example.com",
+            password = "DemoPassword14",
+            displayName = "   "
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, blankDisplayResponse.StatusCode);
+
+        var longDisplayResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "long_user",
+            email = "long@example.com",
+            password = "DemoPassword14",
+            displayName = new string('A', 81)
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, longDisplayResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task Register_ConcurrentRequestsWithSameEmail_CreateOnlyOneAccount()
+    {
+        var payload1 = new
+        {
+            username = "race_one",
+            email = "race@example.com",
+            password = "DemoPassword14"
+        };
+        var payload2 = new
+        {
+            username = "race_two",
+            email = "RACE@example.com",
+            password = "DemoPassword14"
+        };
+
+        var responses = await Task.WhenAll(
+            _client.PostAsJsonAsync("/auth/register", payload1),
+            _client.PostAsJsonAsync("/auth/register", payload2));
+
+        var statuses = responses.Select(r => r.StatusCode).OrderBy(s => (int)s).ToArray();
+        Assert.Equal([HttpStatusCode.Created, HttpStatusCode.Conflict], statuses);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(
+            1,
+            await dbContext.Users.CountAsync(u => u.NormalizedEmail == "RACE@EXAMPLE.COM"));
+    }
+
+    [Fact]
+    public async Task Login_WithValidCredentials_IssuesJwt_AndAllowsMeCreateRecipeAndFavorite()
+    {
+        var categoryId = await SeedCategoryAsync("Dinner");
+        var registerResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "student15",
+            email = "student15@example.com",
+            password = "DemoPassword15",
+            displayName = "Олена Коваль"
+        });
+        Assert.Equal(HttpStatusCode.Created, registerResponse.StatusCode);
+        var registered = await registerResponse.Content.ReadFromJsonAsync<AuthUserDto>();
+        Assert.NotNull(registered);
+
+        var loginResponse = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "STUDENT15@example.com",
+            password = "DemoPassword15"
+        });
+
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+        Assert.True(loginResponse.Headers.CacheControl?.NoStore);
+        var tokenResponse = await loginResponse.Content.ReadFromJsonAsync<TokenResponse>();
+        Assert.NotNull(tokenResponse);
+        Assert.Equal(900, tokenResponse.ExpiresIn);
+        Assert.False(string.IsNullOrWhiteSpace(tokenResponse.AccessToken));
+
+        var parsedJwt = new JwtSecurityTokenHandler { MapInboundClaims = false }
+            .ReadJwtToken(tokenResponse.AccessToken);
+        Assert.Equal(TestIssuer, parsedJwt.Issuer);
+        Assert.Equal(registered.Id.ToString(), parsedJwt.Subject);
+        Assert.Equal("student15@example.com", parsedJwt.Claims.First(c => c.Type == "email").Value);
+        Assert.Equal(["Member"], parsedJwt.Claims.Where(c => c.Type == "role").Select(c => c.Value));
+        Assert.Empty(parsedJwt.Audiences);
+
+        using var authedClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        authedClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", tokenResponse.AccessToken);
+
+        var meResponse = await authedClient.GetAsync("/auth/me");
+        Assert.Equal(HttpStatusCode.OK, meResponse.StatusCode);
+        var currentUser = await meResponse.Content.ReadFromJsonAsync<CurrentUserDto>();
+        Assert.NotNull(currentUser);
+        Assert.Equal(registered.Id.ToString(), currentUser.Id);
+        Assert.Equal("student15@example.com", currentUser.Email);
+        Assert.Equal(["Member"], currentUser.Roles);
+
+        var createRecipeResponse = await authedClient.PostAsJsonAsync("/api/recipes", new CreateRecipeRequest
+        {
+            Title = "JWT Soup",
+            Description = "Created via Bearer token.",
+            Ingredients = "Water, herbs",
+            Instructions = "Boil and serve.",
+            CookingTimeInMinutes = 25,
+            CategoryId = categoryId
+        });
+        Assert.Equal(HttpStatusCode.Created, createRecipeResponse.StatusCode);
+        var createdRecipe = await createRecipeResponse.Content.ReadFromJsonAsync<RecipeDto>();
+        Assert.NotNull(createdRecipe);
+        Assert.Equal("student15", createdRecipe.AuthorUsername);
+
+        var favoriteResponse = await authedClient.PostAsync(
+            $"/api/recipes/{createdRecipe.Id}/favorite",
+            null);
+        Assert.Equal(HttpStatusCode.NoContent, favoriteResponse.StatusCode);
+
+        // Public endpoints remain accessible without Authorization header.
+        var publicList = await _client.GetAsync("/api/recipes");
+        var publicDetail = await _client.GetAsync($"/api/recipes/{createdRecipe.Id}");
+        Assert.Equal(HttpStatusCode.OK, publicList.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, publicDetail.StatusCode);
+    }
+
+    [Fact]
+    public async Task Login_WithWrongPasswordOrUnknownEmail_ReturnsIdentical401WithoutToken()
+    {
+        await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "login_user",
+            email = "login@example.com",
+            password = "DemoPassword14"
+        });
+
+        var wrongPasswordResponse = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "login@example.com",
+            password = "WrongPassword14"
+        });
+        var unknownEmailResponse = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "unknown@example.com",
+            password = "DemoPassword14"
+        });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongPasswordResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, unknownEmailResponse.StatusCode);
+
+        var wrongRaw = await wrongPasswordResponse.Content.ReadAsStringAsync();
+        var unknownRaw = await unknownEmailResponse.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("accessToken", wrongRaw, StringComparison.OrdinalIgnoreCase);
+
+        using var wrongDoc = JsonDocument.Parse(wrongRaw);
+        using var unknownDoc = JsonDocument.Parse(unknownRaw);
+        Assert.Equal(
+            wrongDoc.RootElement.GetProperty("title").GetString(),
+            unknownDoc.RootElement.GetProperty("title").GetString());
+        Assert.Equal(
+            wrongDoc.RootElement.GetProperty("detail").GetString(),
+            unknownDoc.RootElement.GetProperty("detail").GetString());
+        Assert.Equal("Invalid email or password.", wrongDoc.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task ProtectedEndpoints_WithoutTokenOrWithInvalidToken_Return401WithBearerChallengeAndDoNotWrite()
+    {
+        var categoryId = await SeedCategoryAsync("Soups");
+
+        foreach (var headerValue in new[] { null, "not-a-token" })
+        {
+            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost")
+            });
+            if (headerValue is not null)
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new AuthenticationHeaderValue("Bearer", headerValue);
+            }
+
+            var meResponse = await client.GetAsync("/auth/me");
+            var createResponse = await client.PostAsJsonAsync("/api/recipes", new CreateRecipeRequest
+            {
+                Title = "Unauthorized soup",
+                Description = "Should not persist.",
+                Ingredients = "None",
+                Instructions = "None",
+                CookingTimeInMinutes = 10,
+                CategoryId = categoryId
+            });
+            var favResponse = await client.PostAsync("/api/recipes/1/favorite", null);
+
+            foreach (var response in new[] { meResponse, createResponse, favResponse })
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+                Assert.Contains(
+                    response.Headers.WwwAuthenticate,
+                    h => string.Equals(h.Scheme, "Bearer", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(0, await dbContext.Recipes.CountAsync());
+    }
+
+    [Fact]
+    public async Task ProtectedEndpoints_WithExpiredFutureOrTamperedTokens_Return401()
+    {
+        var now = DateTime.UtcNow;
+
+        // 1. Expired token
+        var expired = CreateJwt(
+            secret: TestSecret,
+            issuer: TestIssuer,
+            notBefore: now.AddMinutes(-20),
+            expires: now.AddMinutes(-5));
+
+        // 2. Not yet valid (nbf in future)
+        var notYetValid = CreateJwt(
+            secret: TestSecret,
+            issuer: TestIssuer,
+            notBefore: now.AddMinutes(5),
+            expires: now.AddMinutes(20));
+
+        // 3. Different signing key
+        var wrongKey = CreateJwt(
+            secret: "another-signing-secret-with-at-least-32-bytes-here",
+            issuer: TestIssuer,
+            notBefore: now.AddMinutes(-1),
+            expires: now.AddMinutes(10));
+
+        // 4. Different issuer
+        var wrongIssuer = CreateJwt(
+            secret: TestSecret,
+            issuer: "wrong-issuer",
+            notBefore: now.AddMinutes(-1),
+            expires: now.AddMinutes(10));
+
+        // 5. Wrong algorithm (HS512 instead of HS256)
+        var wrongAlgorithm = CreateJwt(
+            secret: TestSecret,
+            issuer: TestIssuer,
+            notBefore: now.AddMinutes(-1),
+            expires: now.AddMinutes(10),
+            algorithm: SecurityAlgorithms.HmacSha512);
+
+        // 6. Unsigned token (alg=none)
+        var unsignedHeader = Base64UrlEncoder.Encode("""{"alg":"none","typ":"JWT"}""");
+        var unsignedPayload = Base64UrlEncoder.Encode(
+            $$"""{"sub":"1","email":"u@e.com","iss":"{{TestIssuer}}","exp":{{DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeSeconds()}}}""");
+        var unsignedToken = $"{unsignedHeader}.{unsignedPayload}.";
+
+        // 7. Missing exp claim
+        var noExpToken = CreateJwtWithoutExpiration(TestSecret, TestIssuer);
+
+        // 8. Tampered payload role with original signature
+        var validToken = CreateJwt(
+            secret: TestSecret,
+            issuer: TestIssuer,
+            notBefore: now.AddMinutes(-1),
+            expires: now.AddMinutes(10));
+        var parts = validToken.Split('.');
+        var originalPayloadJson = Encoding.UTF8.GetString(Base64UrlEncoder.DecodeBytes(parts[1]));
+        var tamperedPayloadJson = originalPayloadJson.Replace("Member", "Admin", StringComparison.Ordinal);
+        var tamperedToken = $"{parts[0]}.{Base64UrlEncoder.Encode(tamperedPayloadJson)}.{parts[2]}";
+
+        foreach (var badToken in new[]
+        {
+            expired,
+            notYetValid,
+            wrongKey,
+            wrongIssuer,
+            wrongAlgorithm,
+            unsignedToken,
+            noExpToken,
+            tamperedToken
+        })
+        {
+            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+            {
+                BaseAddress = new Uri("https://localhost")
+            });
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", badToken);
+
+            var meResponse = await client.GetAsync("/auth/me");
+            var recipeResponse = await client.PostAsJsonAsync("/api/recipes", new
+            {
+                title = "Blocked",
+                description = "Blocked",
+                ingredients = "Blocked",
+                instructions = "Blocked",
+                cookingTimeInMinutes = 10,
+                categoryId = 1
+            });
+
+            Assert.Equal(HttpStatusCode.Unauthorized, meResponse.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, recipeResponse.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task ExistingJwt_KeepsOriginalRolesAfterDbChange_WhileNewLoginReflectsUpdatedRoles()
+    {
+        var registerResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "role_user",
+            email = "roleuser@example.com",
+            password = "DemoPassword14"
+        });
+        var registered = await registerResponse.Content.ReadFromJsonAsync<AuthUserDto>();
+        Assert.NotNull(registered);
+
+        var firstLogin = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "roleuser@example.com",
+            password = "DemoPassword14"
+        });
+        var firstToken = (await firstLogin.Content.ReadFromJsonAsync<TokenResponse>())!.AccessToken;
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var user = await dbContext.Users
+                .Include(u => u.Roles)
+                .SingleAsync(u => u.Id == registered.Id);
+            user.Roles.Add(new UserRoleAssignment { UserId = user.Id, Role = UserRole.Author });
+            await dbContext.SaveChangesAsync();
+        }
+
+        using var oldTokenClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        oldTokenClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", firstToken);
+        var oldMe = await (await oldTokenClient.GetAsync("/auth/me")).Content.ReadFromJsonAsync<CurrentUserDto>();
+        Assert.NotNull(oldMe);
+        Assert.Equal(["Member"], oldMe.Roles);
+
+        var secondLogin = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "roleuser@example.com",
+            password = "DemoPassword14"
+        });
+        var secondToken = (await secondLogin.Content.ReadFromJsonAsync<TokenResponse>())!.AccessToken;
+
+        using var newTokenClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        newTokenClient.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", secondToken);
+        var newMe = await (await newTokenClient.GetAsync("/auth/me")).Content.ReadFromJsonAsync<CurrentUserDto>();
+        Assert.NotNull(newMe);
+        Assert.Equal(["Author", "Member"], newMe.Roles.OrderBy(r => r).ToArray());
+    }
+
+    [Fact]
+    public void Startup_WithShortJwtSecret_ThrowsOptionsValidationException()
+    {
+        using var invalidFactory = factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("Jwt:Secret", "too-short"));
+
+        Assert.Throws<OptionsValidationException>(() => invalidFactory.CreateClient());
+    }
+
+    [Theory]
+    [InlineData("short")]
+    [InlineData("eventhub14")]
+    [InlineData("EVENTHUB14")]
+    [InlineData("EventHub")]
+    [InlineData("Event14!")]
+    [InlineData("ПодіяAb14")]
+    [InlineData("Event Hub14")]
+    public async Task RegisterAndLogin_WithInvalidPasswordFormat_ReturnBadRequest(string badPassword)
+    {
+        var registerResponse = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username = "bad_pw_user",
+            email = "badpw@example.com",
+            password = badPassword
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, registerResponse.StatusCode);
+
+        var loginResponse = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email = "badpw@example.com",
+            password = badPassword
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, loginResponse.StatusCode);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.False(await dbContext.Users.AnyAsync(u => u.NormalizedEmail == "BADPW@EXAMPLE.COM"));
+    }
+
+    [Fact]
+    public async Task SwaggerSchema_MarksProtectedOperationsWithBearer_AndLeavesPublicOperationsOpen()
+    {
+        using var devFactory = factory.WithWebHostBuilder(builder =>
+            builder.UseEnvironment("Development"));
+        using var devClient = devFactory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+
+        var swaggerResponse = await devClient.GetAsync("/swagger/v1/swagger.json");
+        Assert.Equal(HttpStatusCode.OK, swaggerResponse.StatusCode);
+        var swaggerJson = await swaggerResponse.Content.ReadAsStringAsync();
+
+        Assert.Contains("AuthUserDto", swaggerJson, StringComparison.Ordinal);
+        Assert.Contains("TokenResponse", swaggerJson, StringComparison.Ordinal);
+        Assert.Contains("CurrentUserDto", swaggerJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("passwordHash", swaggerJson, StringComparison.OrdinalIgnoreCase);
+
+        using var doc = JsonDocument.Parse(swaggerJson);
+        var paths = doc.RootElement.GetProperty("paths");
+
+        Assert.True(paths.GetProperty("/auth/me").GetProperty("get").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/api/recipes").GetProperty("post").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/api/recipes/{id}/favorite").GetProperty("post").TryGetProperty("security", out _));
+
+        Assert.False(paths.GetProperty("/auth/register").GetProperty("post").TryGetProperty("security", out _));
+        Assert.False(paths.GetProperty("/auth/login").GetProperty("post").TryGetProperty("security", out _));
+        Assert.False(paths.GetProperty("/api/recipes").GetProperty("get").TryGetProperty("security", out _));
+    }
+
+    private async Task<int> SeedCategoryAsync(string name)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var category = new Category { Name = name };
+        dbContext.Categories.Add(category);
+        await dbContext.SaveChangesAsync();
+        return category.Id;
+    }
+
+    private static string CreateJwt(
+        string secret,
+        string issuer,
+        DateTime notBefore,
+        DateTime expires,
+        string algorithm = SecurityAlgorithms.HmacSha256)
+    {
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
+        var claims = new Claim[]
+        {
+            new(JwtRegisteredClaimNames.Sub, "1"),
+            new(JwtRegisteredClaimNames.Email, "student15@example.com"),
+            new("role", "Member")
+        };
+
+        var token = new JwtSecurityToken(
+            issuer: issuer,
+            claims: claims,
+            notBefore: notBefore,
+            expires: expires,
+            signingCredentials: new SigningCredentials(key, algorithm));
+
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    private static string CreateJwtWithoutExpiration(string secret, string issuer)
+    {
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(secret));
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Subject = new ClaimsIdentity([new Claim(JwtRegisteredClaimNames.Sub, "1")]),
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256)
+        };
+        var handler = new JwtSecurityTokenHandler
+        {
+            SetDefaultTimesOnTokenCreation = false
+        };
+        return handler.WriteToken(handler.CreateToken(descriptor));
+    }
+}

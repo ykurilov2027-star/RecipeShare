@@ -34,6 +34,7 @@ public static class WebApplicationExtensions
         app.UseStatusCodePages();
         app.UseDefaultFiles();
         app.UseStaticFiles();
+        app.UseRouting();
         app.UseAuthentication();
 
         if (app.Environment.IsDevelopment())

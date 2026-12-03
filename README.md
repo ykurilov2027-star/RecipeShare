@@ -12,6 +12,7 @@
 dotnet restore
 dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Data Source=recipes.Development.db" --project RecipeShare.csproj
 dotnet user-secrets set "Geoapify:ApiKey" "<your-geoapify-api-key>" --project RecipeShare.csproj
+dotnet user-secrets set "Jwt:Secret" "<random-32-plus-byte-secret>" --project RecipeShare.csproj
 dotnet run
 ```
 
@@ -65,7 +66,7 @@ dotnet ef database update
 Команда нижче запускає unit та SQLite workflow тести й завершується помилкою, якщо line coverage нижче 80%:
 
 ```powershell
-dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests" /p:CollectCoverage=true
+dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests" /p:CollectCoverage=true
 ```
 
 ## Оптимізація запитів та індекси (Практична робота 11)
@@ -130,4 +131,31 @@ LIMIT 20 OFFSET 0;
   - `RecipeService`: спільний приватний метод `ValidateAndGeocodeAsync` для `CreateRecipeAsync` та `UpdateRecipeAsync`, а також `RollbackUploadedCoverAsync` у `UploadCoverImageAsync` зі збереженням порядку «перевірка файлу → запис на диск → оновлення БД → відкат у разі помилки».
   - `RecipeRepository`: приватні методи `FindCategoryAsync`, `GetAuthorUsernameAsync`, `ApplyRecipeDetails` та `ToRecipeDto` для усунення дублювання між `AddRecipeAsync` і `UpdateRecipeAsync`.
   - `CoverImageUploadValidator`: іменовані константи `BytesPerMegabyte` і `JpegSignature` замість «магічних чисел».
+
+## Облікові записи, ролі та перевірка пароля через bcrypt
+
+Окрім існуючих маршрутів сесійної автентифікації `/api/registrations`, у проєкті реалізовано облікові записи з ролями та `BCrypt.Net-Next` (`4.2.0`, `workFactor: 12`):
+
+- **Модель та міграція** (`AddUserRolesAndDisplayName`):
+  - `UserRole` (`Member`, `Author`, `Admin`) та таблиця `UserRoles(UserId, Role)` зі складеним первинним ключем та зовнішнім ключем на `Users`;
+  - у `User` додано `CreatedAt` та необов’язкове поле `DisplayName` (обрізається по краях, до 80 символів; якщо не задано, API повертає `Username`).
+- **Валідація та безпека паролів**:
+  - `PasswordAttribute` вимагає довжину 8–72 символи лише з латинських літер `A–Z`, `a–z` та цифр `0–9` (щонайменше по одному символу кожного виду);
+  - пароль хешується через `BCrypt.Net.BCrypt.HashPassword(..., workFactor: 12)` і ніколи не повертається у відповідях (`AuthUserDto`);
+  - для невідомого email у `AuthService.LoginAsync` виконується перевірка проти фіктивного `DummyPasswordHash`, після чого повертається однаковий `401 Unauthorized` (`InvalidCredentialsException` з `Invalid email or password.`);
+  - унікальні індекси `IX_Users_NormalizedEmail` та `IX_Users_NormalizedUsername` гарантують захист від конкурентної реєстрації (`409 Conflict`).
+- **Маршрути `AuthController`**:
+  - `POST /auth/register` — створює обліковий запис із початковою роллю `Member` (ігнорує спроби передати ролі в тілі запиту) і повертає `201 Created` з `AuthUserDto` (токен не видається);
+  - `POST /auth/login` — перевіряє email і пароль та повертає `200 OK` із `TokenResponse` (`AccessToken`, `ExpiresIn: 900`) і заголовками `Cache-Control: no-store` / `Pragma: no-cache`, або `401 Unauthorized`.
+  - `GET /auth/me` (`[Authorize]`) — читає `sub`, `email` та `role` із перевіреного Bearer-токена (`CurrentUserDto`) без звернення до БД; без чинного токена повертає `401 Unauthorized` із заголовком `WWW-Authenticate: Bearer`.
+
+## Аутентифікація за допомогою JWT (Практична робота 15)
+
+- **Видача токена** (`JwtTokenService` / `IJwtTokenService`):
+  - Підписує JWT алгоритмом `HS256` за секретом із `Jwt:Secret` (мінімум 32 UTF-8 байти, задається поза репозиторієм через `user-secrets` або `Jwt__Secret`), встановлює `iss` (`Jwt:Issuer`), `sub`, `email`, `jti`, `iat`, `nbf`, `exp` (`Jwt:ExpiryMinutes`, за замовчуванням `15` хвилин, без `aud`) та окремий claim `"role"` на кожну роль користувача.
+- **Перевірка токена** (`AuthenticationExtensions`):
+  - `MapInboundClaims = false`, `NameClaimType = "sub"`, `RoleClaimType = "role"`, `ClockSkew = TimeSpan.Zero`, дозволено лише `HS256`, обов’язкова перевірка `iss`, `nbf`, `exp` і підпису.
+  - Суміщено `JwtBearer` (для заголовків `Authorization: Bearer <token>` і викликів без токена з `WWW-Authenticate: Bearer`) та існуючу cookie-сесію браузерного інтерфейсу `/api/registrations/*`.
+- **Документація Swagger**:
+  - `BearerSecurityOperationFilter` позначає схемою `Bearer` захищені операції (`[Authorize]` без `[AllowAnonymous]`), залишаючи публічне читання рецептів, `/auth/register` та `/auth/login` відкритими.
 

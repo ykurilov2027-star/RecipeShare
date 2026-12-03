@@ -1,7 +1,5 @@
 using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http.Features;
-using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RecipeShare.Api.BackgroundTasks;
@@ -13,7 +11,6 @@ using RecipeShare.Infrastructure.Geocoding;
 using RecipeShare.Infrastructure.Persistence;
 using RecipeShare.Infrastructure.Persistence.Repositories;
 using RecipeShare.Infrastructure.Storage;
-using RecipeShare.Models;
 using RecipeShare.Options;
 
 namespace RecipeShare.Api.Configuration;
@@ -32,44 +29,13 @@ public static class ServiceCollectionExtensions
         services.AddRecipeShareDocumentation(environment.ApplicationName);
         services.AddProblemDetails();
 
-        AddRecipeShareAuthentication(services, environment);
+        services.AddRecipeShareAuthentication(configuration, environment);
         AddRecipeShareOptions(services, configuration);
         AddGeocodingServices(services, configuration);
         AddPersistenceServices(services);
         AddApplicationServices(services);
 
         return services;
-    }
-
-    private static void AddRecipeShareAuthentication(
-        IServiceCollection services,
-        IHostEnvironment environment)
-    {
-        services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
-            .AddCookie(options =>
-            {
-                options.Cookie.Name = "RecipeShare.Auth";
-                options.Cookie.HttpOnly = true;
-                options.Cookie.SameSite = SameSiteMode.Strict;
-                options.Cookie.SecurePolicy = environment.IsDevelopment()
-                    ? CookieSecurePolicy.SameAsRequest
-                    : CookieSecurePolicy.Always;
-                options.ExpireTimeSpan = TimeSpan.FromDays(14);
-                options.SlidingExpiration = true;
-                options.Events.OnRedirectToLogin = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    return Task.CompletedTask;
-                };
-                options.Events.OnRedirectToAccessDenied = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return Task.CompletedTask;
-                };
-            });
-
-        services.AddAuthorization();
-        services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
     }
 
     private static void AddRecipeShareOptions(
@@ -172,6 +138,7 @@ public static class ServiceCollectionExtensions
 
     private static void AddApplicationServices(IServiceCollection services)
     {
+        services.AddScoped<AuthService>();
         services.AddScoped<RecipeService>();
         services.AddScoped<UserService>();
         services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();

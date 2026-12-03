@@ -35,6 +35,7 @@ public sealed class ExceptionHandlingMiddlewareTests
     }
 
     [Theory]
+    [InlineData(StatusCodes.Status401Unauthorized, "Invalid credentials")]
     [InlineData(StatusCodes.Status404NotFound, "Resource not found")]
     [InlineData(StatusCodes.Status409Conflict, "Conflict")]
     [InlineData(StatusCodes.Status400BadRequest, "Invalid request")]
@@ -46,6 +47,7 @@ public sealed class ExceptionHandlingMiddlewareTests
         context.Response.Body = new MemoryStream();
         Exception exception = expectedStatus switch
         {
+            StatusCodes.Status401Unauthorized => new InvalidCredentialsException(),
             StatusCodes.Status404NotFound => new NotFoundException("Recipe missing."),
             StatusCodes.Status409Conflict => new ConflictException("Duplicate recipe."),
             StatusCodes.Status400BadRequest => new ArgumentException("Invalid input."),

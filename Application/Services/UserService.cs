@@ -13,12 +13,15 @@ public sealed class UserService(
     IJobStatusStore jobStatusStore,
     IRegistrationConfirmationSender confirmationSender)
 {
+    private static readonly string DummyPasswordHash =
+        BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString("N"), workFactor: AuthService.BcryptWorkFactor);
+
     public async Task<CreateRegistrationResponse> RegisterAsync(
         RegisterUserRequest request,
         CancellationToken cancellationToken)
     {
         var username = request.Username.Trim();
-        var email = request.Email.Trim();
+        var email = request.Email.Trim().ToLowerInvariant();
         var normalizedUsername = username.ToUpperInvariant();
         var normalizedEmail = email.ToUpperInvariant();
         if (await userRepository.IdentityExistsAsync(
@@ -34,9 +37,13 @@ public sealed class UserService(
             Username = username,
             NormalizedUsername = normalizedUsername,
             Email = email,
-            NormalizedEmail = normalizedEmail
+            NormalizedEmail = normalizedEmail,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(
+                request.Password,
+                workFactor: AuthService.BcryptWorkFactor),
+            CreatedAt = DateTimeOffset.UtcNow,
+            Roles = [new UserRoleAssignment { Role = UserRole.Member }]
         };
-        user.PasswordHash = passwordHasher.HashPassword(user, request.Password);
         await userRepository.AddAsync(user, cancellationToken);
 
         var registration = new RegistrationDto(user.Id, user.Username, user.Email);
@@ -77,7 +84,15 @@ public sealed class UserService(
         var user = await userRepository.GetByNormalizedLoginAsync(normalizedLogin, cancellationToken);
         if (user is null)
         {
+            BCrypt.Net.BCrypt.Verify(request.Password, DummyPasswordHash);
             return null;
+        }
+
+        if (AuthService.IsBcryptHash(user.PasswordHash))
+        {
+            return BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash)
+                ? user
+                : null;
         }
 
         PasswordVerificationResult verificationResult;
@@ -93,12 +108,7 @@ public sealed class UserService(
             return null;
         }
 
-        if (verificationResult == PasswordVerificationResult.Failed)
-        {
-            return null;
-        }
-
-        return user;
+        return verificationResult == PasswordVerificationResult.Failed ? null : user;
     }
 
     public Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken) =>
