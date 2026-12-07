@@ -66,7 +66,7 @@ dotnet ef database update
 Команда нижче запускає unit та SQLite workflow тести й завершується помилкою, якщо line coverage нижче 80%:
 
 ```powershell
-dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests" /p:CollectCoverage=true
+dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests|FullyQualifiedName~AuthorizationEndpointsTests" /p:CollectCoverage=true
 ```
 
 ## Оптимізація запитів та індекси (Практична робота 11)
@@ -146,7 +146,9 @@ LIMIT 20 OFFSET 0;
   - унікальні індекси `IX_Users_NormalizedEmail` та `IX_Users_NormalizedUsername` гарантують захист від конкурентної реєстрації (`409 Conflict`).
 - **Маршрути `AuthController`**:
   - `POST /auth/register` — створює обліковий запис із початковою роллю `Member` (ігнорує спроби передати ролі в тілі запиту) і повертає `201 Created` з `AuthUserDto` (токен не видається);
-  - `POST /auth/login` — перевіряє email і пароль та повертає `200 OK` із `TokenResponse` (`AccessToken`, `ExpiresIn: 900`) і заголовками `Cache-Control: no-store` / `Pragma: no-cache`, або `401 Unauthorized`.
+  - `POST /auth/login` — перевіряє email і пароль та повертає `200 OK` із `TokenResponse` (`AccessToken`, `RefreshToken`, `ExpiresIn: 900`) і заголовками `Cache-Control: no-store` / `Pragma: no-cache`, або `401 Unauthorized`;
+  - `POST /auth/refresh` — приймає одноразовий `RefreshToken`, обчислює SHA-256 хеш, перевіряє `IsRevoked` і `ExpiresAt`, читає актуальні ролі з БД, виконує ротацію (відкликання старого й збереження нового токена в одному `SaveChangesAsync` із `IsConcurrencyToken()` на `IsRevoked`) та повертає нову пару `TokenResponse`;
+  - `POST /auth/logout` (`[Authorize]`) — ідемпотентно відкликає переданий `RefreshToken` лише для поточного користувача через `ExecuteUpdateAsync` і повертає `204 No Content` (уже виданий JWT залишається чинним до завершення свого строку);
   - `GET /auth/me` (`[Authorize]`) — читає `sub`, `email` та `role` із перевіреного Bearer-токена (`CurrentUserDto`) без звернення до БД; без чинного токена повертає `401 Unauthorized` із заголовком `WWW-Authenticate: Bearer`.
 
 ## Аутентифікація за допомогою JWT (Практична робота 15)
@@ -158,4 +160,21 @@ LIMIT 20 OFFSET 0;
   - Суміщено `JwtBearer` (для заголовків `Authorization: Bearer <token>` і викликів без токена з `WWW-Authenticate: Bearer`) та існуючу cookie-сесію браузерного інтерфейсу `/api/registrations/*`.
 - **Документація Swagger**:
   - `BearerSecurityOperationFilter` позначає схемою `Bearer` захищені операції (`[Authorize]` без `[AllowAnonymous]`), залишаючи публічне читання рецептів, `/auth/register` та `/auth/login` відкритими.
+
+## Дозволи та перевірка власника ресурсу (Практична робота 17)
+
+- **Каталог дозволів (`Authority` та `RoleAuthorities`)**:
+  - `Models/Authority.cs` визначає перелік гранулярних дозволів: `FavoritesManageOwn`, `RecipesReadOwn`, `RecipesCreate`, `RecipesUpdateOwn`, `RecipesCoverOwn`, `RecipesUpdateAny`, `RecipesCoverAny`, `RecipesDeleteAny`, `UsersRolesManage`.
+  - `RoleAuthorities.ForRole(UserRole)` відображає ролі у набори дозволів (`Member` → `FavoritesManageOwn`, `RecipesReadOwn`; `Author` → `RecipesCreate`, `RecipesUpdateOwn`, `RecipesCoverOwn`; `Admin` → усі 9 дозволів) із fail-closed гілкою `_ => []`.
+  - Під час випуску JWT (`JwtTokenService`) та cookie-сесії (`RegistrationsController`) кожен дозвіл додається як окремий claim `"authority"` (без дублікатів). `GET /auth/me` повертає `Authorities` у `CurrentUserDto`.
+- **Політики та перевірка власника (`CurrentActor`, `ForbiddenException`)**:
+  - `AuthenticationExtensions` реєструє політику для кожного `Authority`, а також складені політики `"RecipesUpdate"` (`RecipesUpdateOwn` або `RecipesUpdateAny`) і `"RecipesCover"` (`RecipesCoverOwn` або `RecipesCoverAny`).
+  - `CurrentActor` (`UserId` + `Authorities`) та `User.ToActor()` передаються в `RecipeService` і `UserRoleService`; `Require(...)` та `RequireOwnerOrAny(...)` викидають `ForbiddenException` (`403 Forbidden` через `ExceptionHandlingMiddleware`) **до** звернень до Geoapify, запису файлів обкладинок або змін у БД.
+  - Додано `DELETE /api/recipes/{id}` із політикою `RecipesDeleteAny` (`Admin`), що видаляє рецепт і файл обкладинки.
+- **Керування роллю `Author` та видача `Admin`**:
+  - `PUT /users/{userId}/roles/{role}` та `DELETE /users/{userId}/roles/{role}` (`UserRolesController`, політика `UsersRolesManage`) ідемпотентно призначають або відкликають лише роль `Author` (`400 Bad Request` для інших ролей, `404 Not Found` для неіснуючого користувача, `204 No Content`).
+  - Для первинного призначення ролі `Admin` передбачено CLI-режим:
+    ```powershell
+    dotnet run --project RecipeShare.csproj -- --GrantAdmin admin@example.com
+    ```
 

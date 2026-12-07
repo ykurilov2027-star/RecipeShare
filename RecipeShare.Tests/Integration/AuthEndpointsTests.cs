@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
@@ -12,6 +13,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using RecipeShare.Application.DTOs;
+using RecipeShare.Application.Interfaces;
+using RecipeShare.Application.Services;
 using RecipeShare.Data;
 using RecipeShare.Models;
 using Xunit;
@@ -57,6 +60,7 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         var rawJson = await response.Content.ReadAsStringAsync();
         Assert.DoesNotContain("passwordHash", rawJson, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("accessToken", rawJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("refreshToken", rawJson, StringComparison.OrdinalIgnoreCase);
 
         var profile = JsonSerializer.Deserialize<AuthUserDto>(
             rawJson,
@@ -159,7 +163,7 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
     }
 
     [Fact]
-    public async Task Login_WithValidCredentials_IssuesJwt_AndAllowsMeCreateRecipeAndFavorite()
+    public async Task Login_WithValidCredentials_IssuesTokenPairStoresHash_AndAllowsProtectedCalls()
     {
         var categoryId = await SeedCategoryAsync("Dinner");
         var registerResponse = await _client.PostAsJsonAsync("/auth/register", new
@@ -185,6 +189,24 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         Assert.NotNull(tokenResponse);
         Assert.Equal(900, tokenResponse.ExpiresIn);
         Assert.False(string.IsNullOrWhiteSpace(tokenResponse.AccessToken));
+        Assert.Equal(44, tokenResponse.RefreshToken.Length);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var storedRefresh = await dbContext.RefreshTokens.SingleAsync(t => t.UserId == registered.Id);
+            Assert.False(storedRefresh.IsRevoked);
+            Assert.Equal(64, storedRefresh.TokenHash.Length);
+            Assert.NotEqual(tokenResponse.RefreshToken, storedRefresh.TokenHash);
+            var expectedHash = Convert.ToHexString(
+                SHA256.HashData(Encoding.UTF8.GetBytes(tokenResponse.RefreshToken)));
+            Assert.Equal(expectedHash, storedRefresh.TokenHash);
+            Assert.Equal(TimeSpan.FromDays(30), storedRefresh.ExpiresAt - storedRefresh.CreatedAt);
+        }
+
+        // Opaque refresh token cannot be used as a Bearer access token.
+        using var refreshAsBearerClient = CreateClientWithBearer(tokenResponse.RefreshToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await refreshAsBearerClient.GetAsync("/auth/me")).StatusCode);
 
         var parsedJwt = new JwtSecurityTokenHandler { MapInboundClaims = false }
             .ReadJwtToken(tokenResponse.AccessToken);
@@ -192,14 +214,12 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         Assert.Equal(registered.Id.ToString(), parsedJwt.Subject);
         Assert.Equal("student15@example.com", parsedJwt.Claims.First(c => c.Type == "email").Value);
         Assert.Equal(["Member"], parsedJwt.Claims.Where(c => c.Type == "role").Select(c => c.Value));
+        Assert.Equal(
+            ["FavoritesManageOwn", "RecipesReadOwn"],
+            parsedJwt.Claims.Where(c => c.Type == "authority").Select(c => c.Value).OrderBy(a => a).ToArray());
         Assert.Empty(parsedJwt.Audiences);
 
-        using var authedClient = factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            BaseAddress = new Uri("https://localhost")
-        });
-        authedClient.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", tokenResponse.AccessToken);
+        using var authedClient = CreateClientWithBearer(tokenResponse.AccessToken);
 
         var meResponse = await authedClient.GetAsync("/auth/me");
         Assert.Equal(HttpStatusCode.OK, meResponse.StatusCode);
@@ -208,8 +228,37 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         Assert.Equal(registered.Id.ToString(), currentUser.Id);
         Assert.Equal("student15@example.com", currentUser.Email);
         Assert.Equal(["Member"], currentUser.Roles);
+        Assert.Equal(["FavoritesManageOwn", "RecipesReadOwn"], currentUser.Authorities.OrderBy(a => a).ToArray());
 
-        var createRecipeResponse = await authedClient.PostAsJsonAsync("/api/recipes", new CreateRecipeRequest
+        // Member without Author role cannot create recipes (403 Forbidden).
+        var memberCreateResponse = await authedClient.PostAsJsonAsync("/api/recipes", new CreateRecipeRequest
+        {
+            Title = "Blocked Soup",
+            Description = "Should fail for plain Member.",
+            Ingredients = "Water",
+            Instructions = "Boil.",
+            CookingTimeInMinutes = 10,
+            CategoryId = categoryId
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, memberCreateResponse.StatusCode);
+
+        // Grant Author role and refresh to receive updated authorities in Bearer token.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var userRepository = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            await userRepository.SetRoleAsync(registered.Id, UserRole.Author, true);
+        }
+
+        var refreshedResponse = await _client.PostAsJsonAsync("/auth/refresh", new
+        {
+            refreshToken = tokenResponse.RefreshToken
+        });
+        Assert.Equal(HttpStatusCode.OK, refreshedResponse.StatusCode);
+        var refreshedPair = await refreshedResponse.Content.ReadFromJsonAsync<TokenResponse>();
+        Assert.NotNull(refreshedPair);
+
+        using var authorClient = CreateClientWithBearer(refreshedPair.AccessToken);
+        var createRecipeResponse = await authorClient.PostAsJsonAsync("/api/recipes", new CreateRecipeRequest
         {
             Title = "JWT Soup",
             Description = "Created via Bearer token.",
@@ -233,6 +282,159 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         var publicDetail = await _client.GetAsync($"/api/recipes/{createdRecipe.Id}");
         Assert.Equal(HttpStatusCode.OK, publicList.StatusCode);
         Assert.Equal(HttpStatusCode.OK, publicDetail.StatusCode);
+    }
+
+    [Fact]
+    public async Task Refresh_RotatesTokenPair_UsesCurrentDbRoles_AndRejectsReusedToken()
+    {
+        var registered = await RegisterAsync("student16", "student16@example.com", "DemoPassword16");
+        var firstPair = await LoginAsync("student16@example.com", "DemoPassword16");
+
+        // Update user's roles in DB after login; refresh must read the updated roles.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var user = await dbContext.Users
+                .Include(u => u.Roles)
+                .SingleAsync(u => u.Id == registered.Id);
+            user.Roles.Add(new UserRoleAssignment { UserId = user.Id, Role = UserRole.Author });
+            await dbContext.SaveChangesAsync();
+        }
+
+        // Refresh works without Authorization header even when access token is absent or expired.
+        var refreshResponse = await _client.PostAsJsonAsync("/auth/refresh", new
+        {
+            refreshToken = firstPair.RefreshToken
+        });
+        Assert.Equal(HttpStatusCode.OK, refreshResponse.StatusCode);
+        Assert.True(refreshResponse.Headers.CacheControl?.NoStore);
+        var secondPair = await refreshResponse.Content.ReadFromJsonAsync<TokenResponse>();
+        Assert.NotNull(secondPair);
+        Assert.Equal(900, secondPair.ExpiresIn);
+        Assert.NotEqual(firstPair.RefreshToken, secondPair.RefreshToken);
+        Assert.NotEqual(firstPair.AccessToken, secondPair.AccessToken);
+
+        // New access token has updated DB roles and authorities; old access token keeps its original snapshot until expiry.
+        using var newClient = CreateClientWithBearer(secondPair.AccessToken);
+        var newMe = await (await newClient.GetAsync("/auth/me")).Content.ReadFromJsonAsync<CurrentUserDto>();
+        Assert.NotNull(newMe);
+        Assert.Equal(["Author", "Member"], newMe.Roles.OrderBy(r => r).ToArray());
+        Assert.Equal(
+            ["FavoritesManageOwn", "RecipesCoverOwn", "RecipesCreate", "RecipesReadOwn", "RecipesUpdateOwn"],
+            newMe.Authorities.OrderBy(a => a).ToArray());
+
+        using var oldClient = CreateClientWithBearer(firstPair.AccessToken);
+        var oldMeResponse = await oldClient.GetAsync("/auth/me");
+        Assert.Equal(HttpStatusCode.OK, oldMeResponse.StatusCode);
+        var oldMe = await oldMeResponse.Content.ReadFromJsonAsync<CurrentUserDto>();
+        Assert.Equal(["Member"], oldMe!.Roles);
+        Assert.Equal(["FavoritesManageOwn", "RecipesReadOwn"], oldMe.Authorities.OrderBy(a => a).ToArray());
+
+        // Reusing rotated R1 fails with 401 and detail message.
+        var replayResponse = await _client.PostAsJsonAsync("/auth/refresh", new
+        {
+            refreshToken = firstPair.RefreshToken
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, replayResponse.StatusCode);
+        Assert.Equal("application/problem+json", replayResponse.Content.Headers.ContentType?.MediaType);
+        using var problem = await JsonDocument.ParseAsync(await replayResponse.Content.ReadAsStreamAsync());
+        Assert.Equal("Invalid or expired refresh token.", problem.RootElement.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Refresh_WithMalformedUnknownOrExpiredToken_ReturnsExpectedStatus()
+    {
+        var registered = await RegisterAsync("exp_user", "exp@example.com", "DemoPassword16");
+        var pair = await LoginAsync("exp@example.com", "DemoPassword16");
+
+        // Force expiration in DB while keeping IsRevoked = false.
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var stored = await dbContext.RefreshTokens.SingleAsync(t => t.UserId == registered.Id);
+            stored.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await dbContext.SaveChangesAsync();
+        }
+
+        Assert.Equal(
+            HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = pair.RefreshToken })).StatusCode);
+
+        Assert.Equal(
+            HttpStatusCode.Unauthorized,
+            (await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = "nonexistent-token" })).StatusCode);
+
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = "" })).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = "   " })).StatusCode);
+        Assert.Equal(
+            HttpStatusCode.BadRequest,
+            (await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = new string('x', 257) })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Refresh_ConcurrentRequestsWithSameToken_IssueOnlyOneReplacementPair()
+    {
+        var registered = await RegisterAsync("race_refresh", "racerefresh@example.com", "DemoPassword16");
+        var initialPair = await LoginAsync("racerefresh@example.com", "DemoPassword16");
+
+        var responses = await Task.WhenAll(
+            _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = initialPair.RefreshToken }),
+            _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = initialPair.RefreshToken }));
+
+        var statuses = responses.Select(r => r.StatusCode).OrderBy(s => (int)s).ToArray();
+        Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Unauthorized], statuses);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var tokens = await dbContext.RefreshTokens
+            .Where(t => t.UserId == registered.Id)
+            .ToListAsync();
+
+        Assert.Equal(2, tokens.Count);
+        Assert.Equal(1, tokens.Count(t => !t.IsRevoked));
+        Assert.Equal(1, tokens.Count(t => t.IsRevoked));
+    }
+
+    [Fact]
+    public async Task Logout_RevokesOnlyOwnedSessionIdempotently_AndLeavesOtherSessionsActive()
+    {
+        await RegisterAsync("owner_user", "owner@example.com", "DemoPassword16");
+        await RegisterAsync("other_user", "other@example.com", "DemoPassword16");
+
+        var session1 = await LoginAsync("owner@example.com", "DemoPassword16");
+        var session2 = await LoginAsync("owner@example.com", "DemoPassword16");
+        var otherSession = await LoginAsync("other@example.com", "DemoPassword16");
+
+        // Logout without Bearer returns 401 and leaves session1 active.
+        var unauthLogout = await _client.PostAsJsonAsync("/auth/logout", new { refreshToken = session1.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthLogout.StatusCode);
+
+        // Logout by another user with owner's refresh token returns 204 without revoking owner's token.
+        using var otherClient = CreateClientWithBearer(otherSession.AccessToken);
+        var crossUserLogout = await otherClient.PostAsJsonAsync("/auth/logout", new { refreshToken = session1.RefreshToken });
+        Assert.Equal(HttpStatusCode.NoContent, crossUserLogout.StatusCode);
+
+        // Owner logs out session1 -> 204; repeated logout -> 204 (idempotent).
+        using var ownerClient1 = CreateClientWithBearer(session1.AccessToken);
+        var logout1 = await ownerClient1.PostAsJsonAsync("/auth/logout", new { refreshToken = session1.RefreshToken });
+        var logout2 = await ownerClient1.PostAsJsonAsync("/auth/logout", new { refreshToken = session1.RefreshToken });
+        Assert.Equal(HttpStatusCode.NoContent, logout1.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, logout2.StatusCode);
+
+        // Refreshing revoked session1 fails with 401.
+        var refreshRevoked = await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = session1.RefreshToken });
+        Assert.Equal(HttpStatusCode.Unauthorized, refreshRevoked.StatusCode);
+
+        // Access token of session1 still works until its exp.
+        Assert.Equal(HttpStatusCode.OK, (await ownerClient1.GetAsync("/auth/me")).StatusCode);
+
+        // Independent session2 still refreshes normally.
+        var refreshSession2 = await _client.PostAsJsonAsync("/auth/refresh", new { refreshToken = session2.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, refreshSession2.StatusCode);
     }
 
     [Fact]
@@ -262,6 +464,7 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         var wrongRaw = await wrongPasswordResponse.Content.ReadAsStringAsync();
         var unknownRaw = await unknownEmailResponse.Content.ReadAsStringAsync();
         Assert.DoesNotContain("accessToken", wrongRaw, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("refreshToken", wrongRaw, StringComparison.OrdinalIgnoreCase);
 
         using var wrongDoc = JsonDocument.Parse(wrongRaw);
         using var unknownDoc = JsonDocument.Parse(unknownRaw);
@@ -322,35 +525,30 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
     {
         var now = DateTime.UtcNow;
 
-        // 1. Expired token
         var expired = CreateJwt(
             secret: TestSecret,
             issuer: TestIssuer,
             notBefore: now.AddMinutes(-20),
             expires: now.AddMinutes(-5));
 
-        // 2. Not yet valid (nbf in future)
         var notYetValid = CreateJwt(
             secret: TestSecret,
             issuer: TestIssuer,
             notBefore: now.AddMinutes(5),
             expires: now.AddMinutes(20));
 
-        // 3. Different signing key
         var wrongKey = CreateJwt(
             secret: "another-signing-secret-with-at-least-32-bytes-here",
             issuer: TestIssuer,
             notBefore: now.AddMinutes(-1),
             expires: now.AddMinutes(10));
 
-        // 4. Different issuer
         var wrongIssuer = CreateJwt(
             secret: TestSecret,
             issuer: "wrong-issuer",
             notBefore: now.AddMinutes(-1),
             expires: now.AddMinutes(10));
 
-        // 5. Wrong algorithm (HS512 instead of HS256)
         var wrongAlgorithm = CreateJwt(
             secret: TestSecret,
             issuer: TestIssuer,
@@ -358,16 +556,13 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
             expires: now.AddMinutes(10),
             algorithm: SecurityAlgorithms.HmacSha512);
 
-        // 6. Unsigned token (alg=none)
         var unsignedHeader = Base64UrlEncoder.Encode("""{"alg":"none","typ":"JWT"}""");
         var unsignedPayload = Base64UrlEncoder.Encode(
             $$"""{"sub":"1","email":"u@e.com","iss":"{{TestIssuer}}","exp":{{DateTimeOffset.UtcNow.AddMinutes(10).ToUnixTimeSeconds()}}}""");
         var unsignedToken = $"{unsignedHeader}.{unsignedPayload}.";
 
-        // 7. Missing exp claim
         var noExpToken = CreateJwtWithoutExpiration(TestSecret, TestIssuer);
 
-        // 8. Tampered payload role with original signature
         var validToken = CreateJwt(
             secret: TestSecret,
             issuer: TestIssuer,
@@ -390,11 +585,7 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
             tamperedToken
         })
         {
-            using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
-            {
-                BaseAddress = new Uri("https://localhost")
-            });
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", badToken);
+            using var client = CreateClientWithBearer(badToken);
 
             var meResponse = await client.GetAsync("/auth/me");
             var recipeResponse = await client.PostAsJsonAsync("/api/recipes", new
@@ -410,63 +601,6 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
             Assert.Equal(HttpStatusCode.Unauthorized, meResponse.StatusCode);
             Assert.Equal(HttpStatusCode.Unauthorized, recipeResponse.StatusCode);
         }
-    }
-
-    [Fact]
-    public async Task ExistingJwt_KeepsOriginalRolesAfterDbChange_WhileNewLoginReflectsUpdatedRoles()
-    {
-        var registerResponse = await _client.PostAsJsonAsync("/auth/register", new
-        {
-            username = "role_user",
-            email = "roleuser@example.com",
-            password = "DemoPassword14"
-        });
-        var registered = await registerResponse.Content.ReadFromJsonAsync<AuthUserDto>();
-        Assert.NotNull(registered);
-
-        var firstLogin = await _client.PostAsJsonAsync("/auth/login", new
-        {
-            email = "roleuser@example.com",
-            password = "DemoPassword14"
-        });
-        var firstToken = (await firstLogin.Content.ReadFromJsonAsync<TokenResponse>())!.AccessToken;
-
-        await using (var scope = factory.Services.CreateAsyncScope())
-        {
-            var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var user = await dbContext.Users
-                .Include(u => u.Roles)
-                .SingleAsync(u => u.Id == registered.Id);
-            user.Roles.Add(new UserRoleAssignment { UserId = user.Id, Role = UserRole.Author });
-            await dbContext.SaveChangesAsync();
-        }
-
-        using var oldTokenClient = factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            BaseAddress = new Uri("https://localhost")
-        });
-        oldTokenClient.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", firstToken);
-        var oldMe = await (await oldTokenClient.GetAsync("/auth/me")).Content.ReadFromJsonAsync<CurrentUserDto>();
-        Assert.NotNull(oldMe);
-        Assert.Equal(["Member"], oldMe.Roles);
-
-        var secondLogin = await _client.PostAsJsonAsync("/auth/login", new
-        {
-            email = "roleuser@example.com",
-            password = "DemoPassword14"
-        });
-        var secondToken = (await secondLogin.Content.ReadFromJsonAsync<TokenResponse>())!.AccessToken;
-
-        using var newTokenClient = factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            BaseAddress = new Uri("https://localhost")
-        });
-        newTokenClient.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", secondToken);
-        var newMe = await (await newTokenClient.GetAsync("/auth/me")).Content.ReadFromJsonAsync<CurrentUserDto>();
-        Assert.NotNull(newMe);
-        Assert.Equal(["Author", "Member"], newMe.Roles.OrderBy(r => r).ToArray());
     }
 
     [Fact]
@@ -528,15 +662,69 @@ public sealed class AuthEndpointsTests(SqliteApiTestFactory factory)
         Assert.DoesNotContain("passwordHash", swaggerJson, StringComparison.OrdinalIgnoreCase);
 
         using var doc = JsonDocument.Parse(swaggerJson);
+        var tokenProps = doc.RootElement
+            .GetProperty("components")
+            .GetProperty("schemas")
+            .GetProperty("TokenResponse")
+            .GetProperty("properties");
+        Assert.True(tokenProps.TryGetProperty("accessToken", out _));
+        Assert.True(tokenProps.TryGetProperty("refreshToken", out _));
+        Assert.True(tokenProps.TryGetProperty("expiresIn", out _));
+
+        var currentUserProps = doc.RootElement
+            .GetProperty("components")
+            .GetProperty("schemas")
+            .GetProperty("CurrentUserDto")
+            .GetProperty("properties");
+        Assert.True(currentUserProps.TryGetProperty("authorities", out _));
+
         var paths = doc.RootElement.GetProperty("paths");
 
         Assert.True(paths.GetProperty("/auth/me").GetProperty("get").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/auth/logout").GetProperty("post").TryGetProperty("security", out _));
         Assert.True(paths.GetProperty("/api/recipes").GetProperty("post").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/api/recipes/{id}").GetProperty("delete").TryGetProperty("security", out _));
         Assert.True(paths.GetProperty("/api/recipes/{id}/favorite").GetProperty("post").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/users/{userId}/roles/{role}").GetProperty("put").TryGetProperty("security", out _));
+        Assert.True(paths.GetProperty("/users/{userId}/roles/{role}").GetProperty("delete").TryGetProperty("security", out _));
 
         Assert.False(paths.GetProperty("/auth/register").GetProperty("post").TryGetProperty("security", out _));
         Assert.False(paths.GetProperty("/auth/login").GetProperty("post").TryGetProperty("security", out _));
+        Assert.False(paths.GetProperty("/auth/refresh").GetProperty("post").TryGetProperty("security", out _));
         Assert.False(paths.GetProperty("/api/recipes").GetProperty("get").TryGetProperty("security", out _));
+    }
+
+    private HttpClient CreateClientWithBearer(string token)
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    private async Task<AuthUserDto> RegisterAsync(string username, string email, string password)
+    {
+        var response = await _client.PostAsJsonAsync("/auth/register", new
+        {
+            username,
+            email,
+            password
+        });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<AuthUserDto>())!;
+    }
+
+    private async Task<TokenResponse> LoginAsync(string email, string password)
+    {
+        var response = await _client.PostAsJsonAsync("/auth/login", new
+        {
+            email,
+            password
+        });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<TokenResponse>())!;
     }
 
     private async Task<int> SeedCategoryAsync(string name)

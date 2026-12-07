@@ -3,8 +3,10 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using RecipeShare.Application.Authorization;
 using RecipeShare.Application.DTOs;
 using RecipeShare.Application.Services;
+using RecipeShare.Models;
 
 namespace RecipeShare.Controllers;
 
@@ -30,7 +32,11 @@ public sealed class RegistrationsController(UserService userService) : Controlle
     {
         var response = await userService.RegisterAsync(request, cancellationToken);
         var registration = response.Registration;
-        await SignInAsync(registration.Id, registration.Username, registration.Email);
+        await SignInAsync(
+            registration.Id,
+            registration.Username,
+            registration.Email,
+            [UserRole.Member]);
         return Created("/api/registrations/me", response);
     }
 
@@ -60,7 +66,11 @@ public sealed class RegistrationsController(UserService userService) : Controlle
             });
         }
 
-        await SignInAsync(user.Id, user.Username, user.Email);
+        await SignInAsync(
+            user.Id,
+            user.Username,
+            user.Email,
+            user.Roles.Select(assignment => assignment.Role));
         return Ok(new UserDto(user.Id, user.Username, user.Email));
     }
 
@@ -97,14 +107,27 @@ public sealed class RegistrationsController(UserService userService) : Controlle
         return NoContent();
     }
 
-    private Task SignInAsync(int userId, string username, string email)
+    private Task SignInAsync(
+        int userId,
+        string username,
+        string email,
+        IEnumerable<UserRole> roles)
     {
-        var claims = new[]
+        var distinctRoles = roles.Distinct().ToArray();
+        var claims = new List<Claim>
         {
-            new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
-            new Claim(ClaimTypes.Name, username),
-            new Claim(ClaimTypes.Email, email)
+            new(ClaimTypes.NameIdentifier, userId.ToString()),
+            new("sub", userId.ToString()),
+            new(ClaimTypes.Name, username),
+            new(ClaimTypes.Email, email)
         };
+        claims.AddRange(distinctRoles.Select(role => new Claim("role", role.ToString())));
+        claims.AddRange(
+            distinctRoles
+                .SelectMany(RoleAuthorities.ForRole)
+                .Distinct()
+                .Select(authority => new Claim("authority", authority.ToString())));
+
         var identity = new ClaimsIdentity(
             claims,
             CookieAuthenticationDefaults.AuthenticationScheme);

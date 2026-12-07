@@ -36,6 +36,7 @@ public sealed class ExceptionHandlingMiddlewareTests
 
     [Theory]
     [InlineData(StatusCodes.Status401Unauthorized, "Invalid credentials")]
+    [InlineData(StatusCodes.Status403Forbidden, "Forbidden")]
     [InlineData(StatusCodes.Status404NotFound, "Resource not found")]
     [InlineData(StatusCodes.Status409Conflict, "Conflict")]
     [InlineData(StatusCodes.Status400BadRequest, "Invalid request")]
@@ -48,6 +49,7 @@ public sealed class ExceptionHandlingMiddlewareTests
         Exception exception = expectedStatus switch
         {
             StatusCodes.Status401Unauthorized => new InvalidCredentialsException(),
+            StatusCodes.Status403Forbidden => new ForbiddenException("Access denied."),
             StatusCodes.Status404NotFound => new NotFoundException("Recipe missing."),
             StatusCodes.Status409Conflict => new ConflictException("Duplicate recipe."),
             StatusCodes.Status400BadRequest => new ArgumentException("Invalid input."),
@@ -71,6 +73,28 @@ public sealed class ExceptionHandlingMiddlewareTests
         {
             Assert.DoesNotContain("Sensitive internal detail", document.RootElement.GetRawText());
         }
+    }
+
+    [Fact]
+    public async Task InvalidRefreshTokenException_Returns401InvalidRefreshTokenProblemDetails()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/auth/refresh";
+        context.Response.Body = new MemoryStream();
+        var middleware = new ExceptionHandlingMiddleware(
+            _ => Task.FromException(new InvalidRefreshTokenException()),
+            NullLogger<ExceptionHandlingMiddleware>.Instance);
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+        Assert.Equal("application/problem+json", context.Response.ContentType);
+        context.Response.Body.Position = 0;
+        using var document = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("Invalid refresh token", document.RootElement.GetProperty("title").GetString());
+        Assert.Equal(
+            "Invalid or expired refresh token.",
+            document.RootElement.GetProperty("detail").GetString());
     }
 
     [Fact]

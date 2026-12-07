@@ -1,10 +1,34 @@
 using RecipeShare.Api.Middleware;
+using RecipeShare.Application.Interfaces;
 using RecipeShare.Infrastructure.Persistence;
+using RecipeShare.Models;
 
 namespace RecipeShare.Api.Configuration;
 
 public static class WebApplicationExtensions
 {
+    public static async Task<bool> GrantAdminIfRequestedAsync(this WebApplication app)
+    {
+        var email = app.Configuration["GrantAdmin"];
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            return false;
+        }
+
+        var normalizedEmail = email.Trim().ToUpperInvariant();
+        using var scope = app.Services.CreateScope();
+        var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+        var user = await users.GetByNormalizedEmailAsync(normalizedEmail);
+        if (user is null)
+        {
+            throw new InvalidOperationException(
+                $"Cannot grant Admin role: account '{email.Trim()}' was not found.");
+        }
+
+        await users.SetRoleAsync(user.Id, UserRole.Admin, granted: true);
+        return true;
+    }
+
     public static async Task<bool> SeedPerformanceDataIfRequestedAsync(this WebApplication app)
     {
         if (!app.Configuration.GetValue<bool>("PerformanceSeed:Enabled"))

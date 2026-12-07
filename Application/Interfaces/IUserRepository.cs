@@ -19,5 +19,11 @@ public interface IUserRepository
         string normalizedLogin,
         CancellationToken cancellationToken);
 
-    Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken);
+    Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken = default);
+
+    Task SetRoleAsync(
+        int userId,
+        UserRole role,
+        bool granted,
+        CancellationToken cancellationToken = default);
 }

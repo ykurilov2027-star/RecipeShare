@@ -18,6 +18,8 @@ public interface IRecipeRepository
         int? currentUserId,
         CancellationToken cancellationToken);
 
+    Task<int?> GetAuthorIdAsync(int recipeId, CancellationToken cancellationToken);
+
     Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
         int authorId,
@@ -26,9 +28,13 @@ public interface IRecipeRepository
 
     Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
-        int authorId,
+        int currentUserId,
         UpdateRecipeRequest request,
         Coordinates? coordinates,
+        CancellationToken cancellationToken);
+
+    Task<(bool Deleted, string? CoverImagePath)> DeleteRecipeAsync(
+        int recipeId,
         CancellationToken cancellationToken);
 
     Task<bool> SetFavoriteAsync(
@@ -39,7 +45,6 @@ public interface IRecipeRepository
 
     Task<(bool Updated, string? PreviousPath)> UpdateCoverImagePathAsync(
         int recipeId,
-        int authorId,
         string coverImagePath,
         CancellationToken cancellationToken);
 

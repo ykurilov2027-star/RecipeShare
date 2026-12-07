@@ -1,12 +1,15 @@
 using Microsoft.AspNetCore.Http;
-using RecipeShare.Application.Interfaces;
+using RecipeShare.Application.Authorization;
 using RecipeShare.Application.DTOs;
+using RecipeShare.Application.Interfaces;
 using RecipeShare.Domain.Exceptions;
+using RecipeShare.Models;
 
 namespace RecipeShare.Application.Services;
 
 public sealed class RecipeService(
     IRecipeRepository recipeRepository,
+    IUserRepository userRepository,
     IGeocodingService geocodingService,
     ICoverImageStorage coverImageStorage,
     CoverImageUploadValidator coverImageUploadValidator)
@@ -16,11 +19,16 @@ public sealed class RecipeService(
 
     public async Task UploadCoverImageAsync(
         int recipeId,
-        int authorId,
+        CurrentActor actor,
         IFormFile file,
         CancellationToken cancellationToken)
     {
         await coverImageUploadValidator.ValidateAsync(file, cancellationToken);
+
+        var ownerId = await recipeRepository.GetAuthorIdAsync(recipeId, cancellationToken)
+            ?? throw new NotFoundException($"Recipe {recipeId} was not found.");
+        actor.RequireOwnerOrAny(ownerId, Authority.RecipesCoverOwn, Authority.RecipesCoverAny);
+
         var storedPath = await coverImageStorage.SaveAsync(file, cancellationToken);
         (bool Updated, string? PreviousPath) update;
 
@@ -28,7 +36,6 @@ public sealed class RecipeService(
         {
             update = await recipeRepository.UpdateCoverImagePathAsync(
                 recipeId,
-                authorId,
                 storedPath,
                 cancellationToken);
             if (!update.Updated)
@@ -88,9 +95,15 @@ public sealed class RecipeService(
 
     public async Task<RecipeDto> CreateRecipeAsync(
         CreateRecipeRequest request,
-        int authorId,
+        CurrentActor actor,
         CancellationToken cancellationToken)
     {
+        actor.Require(Authority.RecipesCreate);
+        if (await userRepository.GetByIdAsync(actor.UserId, cancellationToken) is null)
+        {
+            throw new NotFoundException("The authenticated account no longer exists.");
+        }
+
         var coordinates = await ValidateAndGeocodeAsync(
             request.Title,
             request.Description,
@@ -102,7 +115,7 @@ public sealed class RecipeService(
             cancellationToken);
         return await recipeRepository.AddRecipeAsync(
             request,
-            authorId,
+            actor.UserId,
             coordinates,
             cancellationToken)
             ?? throw new NotFoundException($"Category {request.CategoryId} was not found.");
@@ -110,10 +123,14 @@ public sealed class RecipeService(
 
     public async Task<RecipeDto> UpdateRecipeAsync(
         int recipeId,
-        int authorId,
+        CurrentActor actor,
         UpdateRecipeRequest request,
         CancellationToken cancellationToken)
     {
+        var ownerId = await recipeRepository.GetAuthorIdAsync(recipeId, cancellationToken)
+            ?? throw new NotFoundException($"Recipe {recipeId} was not found.");
+        actor.RequireOwnerOrAny(ownerId, Authority.RecipesUpdateOwn, Authority.RecipesUpdateAny);
+
         var coordinates = await ValidateAndGeocodeAsync(
             request.Title,
             request.Description,
@@ -125,12 +142,30 @@ public sealed class RecipeService(
             cancellationToken);
         return await recipeRepository.UpdateRecipeAsync(
             recipeId,
-            authorId,
+            actor.UserId,
             request,
             coordinates,
             cancellationToken)
             ?? throw new NotFoundException(
                 $"Recipe {recipeId} or category {request.CategoryId} was not found.");
+    }
+
+    public async Task DeleteRecipeAsync(
+        int recipeId,
+        CurrentActor actor,
+        CancellationToken cancellationToken)
+    {
+        actor.Require(Authority.RecipesDeleteAny);
+        var result = await recipeRepository.DeleteRecipeAsync(recipeId, cancellationToken);
+        if (!result.Deleted)
+        {
+            throw new NotFoundException($"Recipe {recipeId} was not found.");
+        }
+
+        if (result.CoverImagePath is not null)
+        {
+            await coverImageStorage.DeleteAsync(result.CoverImagePath, CancellationToken.None);
+        }
     }
 
     private Task<Coordinates?> ValidateAndGeocodeAsync(
@@ -162,13 +197,19 @@ public sealed class RecipeService(
 
     public async Task SetFavoriteAsync(
         int recipeId,
-        int userId,
+        CurrentActor actor,
         bool isFavorite,
         CancellationToken cancellationToken)
     {
+        actor.Require(Authority.FavoritesManageOwn);
+        if (await userRepository.GetByIdAsync(actor.UserId, cancellationToken) is null)
+        {
+            throw new NotFoundException("The authenticated account no longer exists.");
+        }
+
         if (!await recipeRepository.SetFavoriteAsync(
             recipeId,
-            userId,
+            actor.UserId,
             isFavorite,
             cancellationToken))
         {

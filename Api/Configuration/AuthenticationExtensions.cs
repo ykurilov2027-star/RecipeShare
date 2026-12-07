@@ -102,7 +102,35 @@ public static class AuthenticationExtensions
                 };
             });
 
-        services.AddAuthorization();
+        services.AddAuthorization(options =>
+        {
+            foreach (var authority in Enum.GetValues<Authority>())
+            {
+                options.AddPolicy(
+                    authority.ToString(),
+                    policy => policy
+                        .RequireAuthenticatedUser()
+                        .RequireClaim("authority", authority.ToString()));
+            }
+
+            options.AddPolicy(
+                "RecipesUpdate",
+                policy => policy
+                    .RequireAuthenticatedUser()
+                    .RequireClaim(
+                        "authority",
+                        nameof(Authority.RecipesUpdateOwn),
+                        nameof(Authority.RecipesUpdateAny)));
+
+            options.AddPolicy(
+                "RecipesCover",
+                policy => policy
+                    .RequireAuthenticatedUser()
+                    .RequireClaim(
+                        "authority",
+                        nameof(Authority.RecipesCoverOwn),
+                        nameof(Authority.RecipesCoverAny)));
+        });
         services.AddScoped<IPasswordHasher<User>, PasswordHasher<User>>();
 
         return services;

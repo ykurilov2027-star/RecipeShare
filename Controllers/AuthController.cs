@@ -30,10 +30,10 @@ public sealed class AuthController(AuthService authService) : ControllerBase
         return StatusCode(StatusCodes.Status201Created, user);
     }
 
-    /// <summary>Verifies credentials and issues a short-lived JWT access token.</summary>
+    /// <summary>Verifies credentials and issues a JWT access token and single-use refresh token.</summary>
     /// <param name="request">Account email and password.</param>
     /// <param name="cancellationToken">Token used to cancel the request.</param>
-    /// <response code="200">Credentials are valid; returns a signed JWT access token and its lifetime.</response>
+    /// <response code="200">Credentials are valid; returns access and refresh tokens with expiry in seconds.</response>
     /// <response code="400">The request payload failed validation.</response>
     /// <response code="401">The email or password is incorrect.</response>
     [AllowAnonymous]
@@ -51,7 +51,53 @@ public sealed class AuthController(AuthService authService) : ControllerBase
         return Ok(token);
     }
 
-    /// <summary>Returns the authenticated user's ID, email, and roles from the token claims.</summary>
+    /// <summary>Rotates a valid refresh token and issues a fresh access/refresh token pair.</summary>
+    /// <param name="request">Current single-use opaque refresh token.</param>
+    /// <param name="cancellationToken">Token used to cancel the request.</param>
+    /// <response code="200">Refresh token is valid; returns a new token pair and revokes the previous token.</response>
+    /// <response code="400">The request payload failed validation.</response>
+    /// <response code="401">The refresh token is unknown, expired, or already revoked.</response>
+    [AllowAnonymous]
+    [HttpPost("refresh")]
+    [ProducesResponseType(typeof(TokenResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<TokenResponse>> Refresh(
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers.Pragma = "no-cache";
+        return Ok(await authService.RefreshAsync(request, cancellationToken));
+    }
+
+    /// <summary>Revokes the supplied refresh token for the authenticated user's session.</summary>
+    /// <param name="request">Refresh token belonging to the current session.</param>
+    /// <param name="cancellationToken">Token used to cancel the request.</param>
+    /// <response code="204">The session token is revoked (idempotent).</response>
+    /// <response code="400">The request payload failed validation.</response>
+    /// <response code="401">The request lacks a valid Bearer token.</response>
+    [Authorize]
+    [HttpPost("logout")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> Logout(
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken)
+    {
+        var subject = User.FindFirst("sub")?.Value
+            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        if (!int.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        await authService.LogoutAsync(userId, request, cancellationToken);
+        return NoContent();
+    }
+
+    /// <summary>Returns the authenticated user's ID, email, roles, and authorities from the token claims.</summary>
     /// <response code="200">Returns the claims of the authenticated user.</response>
     /// <response code="401">The request lacks a valid Bearer token.</response>
     [Authorize]
@@ -71,7 +117,11 @@ public sealed class AuthController(AuthService authService) : ControllerBase
             .Select(claim => claim.Value)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+        var authorities = User.FindAll("authority")
+            .Select(claim => claim.Value)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
-        return Ok(new CurrentUserDto(id, email, roles));
+        return Ok(new CurrentUserDto(id, email, roles, authorities));
     }
 }

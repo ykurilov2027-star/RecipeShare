@@ -1,6 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Security.Cryptography;
 using System.Text;
-using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
 using RecipeShare.Application.DTOs;
@@ -22,6 +22,7 @@ public sealed class AuthServiceTests
     {
         var repository = new Mock<IUserRepository>();
         var tokenService = new Mock<IJwtTokenService>();
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
         User? persistedUser = null;
         repository
             .Setup(x => x.IdentityExistsAsync("OKSANA", "OKSANA@EXAMPLE.COM", It.IsAny<CancellationToken>()))
@@ -31,7 +32,7 @@ public sealed class AuthServiceTests
             .Callback<User, CancellationToken>((user, _) => persistedUser = user)
             .Returns(Task.CompletedTask);
 
-        var service = new AuthService(repository.Object, tokenService.Object);
+        var service = new AuthService(repository.Object, tokenService.Object, refreshRepository.Object);
         var dto = await service.RegisterAsync(new RegisterRequest
         {
             Username = "oksana",
@@ -59,6 +60,7 @@ public sealed class AuthServiceTests
         Assert.Equal("Оксана Коваль", dto.DisplayName);
         Assert.Equal(["Member"], dto.Roles);
         tokenService.Verify(x => x.GenerateAccessToken(It.IsAny<User>()), Times.Never);
+        refreshRepository.Verify(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -72,7 +74,7 @@ public sealed class AuthServiceTests
             .Setup(x => x.AddAsync(It.IsAny<User>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
 
-        var service = new AuthService(repository.Object, Mock.Of<IJwtTokenService>());
+        var service = CreateService(repository.Object);
         var dto = await service.RegisterAsync(new RegisterRequest
         {
             Username = "chef_taras",
@@ -92,7 +94,7 @@ public sealed class AuthServiceTests
             .Setup(x => x.IdentityExistsAsync("OKSANA", "OKSANA@EXAMPLE.COM", It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
 
-        var service = new AuthService(repository.Object, Mock.Of<IJwtTokenService>());
+        var service = CreateService(repository.Object);
 
         await Assert.ThrowsAsync<ConflictException>(() => service.RegisterAsync(new RegisterRequest
         {
@@ -107,7 +109,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task LoginAsync_WithValidCredentials_IssuesSignedJwtWithExpectedClaims()
+    public async Task LoginAsync_WithValidCredentials_IssuesSignedJwtAndStoresHashedRefreshToken()
     {
         var hash = BCrypt.Net.BCrypt.HashPassword("DemoPassword14", workFactor: 12);
         var user = new User
@@ -131,6 +133,13 @@ public sealed class AuthServiceTests
             .Setup(x => x.GetByNormalizedEmailAsync("OKSANA@EXAMPLE.COM", It.IsAny<CancellationToken>()))
             .ReturnsAsync(user);
 
+        RefreshToken? persistedRefresh = null;
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
+        refreshRepository
+            .Setup(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()))
+            .Callback<RefreshToken, CancellationToken>((token, _) => persistedRefresh = token)
+            .Returns(Task.CompletedTask);
+
         var tokenService = new JwtTokenService(
             Microsoft.Extensions.Options.Options.Create(new JwtOptions
             {
@@ -139,7 +148,7 @@ public sealed class AuthServiceTests
                 ExpiryMinutes = 15
             }));
 
-        var service = new AuthService(repository.Object, tokenService);
+        var service = new AuthService(repository.Object, tokenService, refreshRepository.Object);
         var response = await service.LoginAsync(new LoginRequest
         {
             Email = "  OKSANA@example.com ",
@@ -148,6 +157,15 @@ public sealed class AuthServiceTests
 
         Assert.Equal(900, response.ExpiresIn);
         Assert.False(string.IsNullOrWhiteSpace(response.AccessToken));
+        Assert.Equal(44, response.RefreshToken.Length);
+
+        Assert.NotNull(persistedRefresh);
+        Assert.Equal(7, persistedRefresh.UserId);
+        Assert.False(persistedRefresh.IsRevoked);
+        Assert.Equal(64, persistedRefresh.TokenHash.Length);
+        Assert.NotEqual(response.RefreshToken, persistedRefresh.TokenHash);
+        Assert.Equal(ComputeSha256Hex(response.RefreshToken), persistedRefresh.TokenHash);
+        Assert.Equal(TimeSpan.FromDays(30), persistedRefresh.ExpiresAt - persistedRefresh.CreatedAt);
 
         var handler = new JwtSecurityTokenHandler { MapInboundClaims = false };
         var principal = handler.ValidateToken(
@@ -176,7 +194,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task LoginAsync_WithUnknownEmailOrWrongPassword_ThrowsSameInvalidCredentialsWithoutIssuingToken()
+    public async Task LoginAsync_WithUnknownEmailOrWrongPassword_ThrowsSameInvalidCredentialsWithoutIssuingTokens()
     {
         var hash = BCrypt.Net.BCrypt.HashPassword("DemoPassword14", workFactor: 12);
         var user = new User
@@ -188,6 +206,7 @@ public sealed class AuthServiceTests
         };
         var repository = new Mock<IUserRepository>();
         var tokenService = new Mock<IJwtTokenService>();
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
         repository
             .Setup(x => x.GetByNormalizedEmailAsync("MISSING@EXAMPLE.COM", It.IsAny<CancellationToken>()))
             .ReturnsAsync((User?)null);
@@ -195,7 +214,7 @@ public sealed class AuthServiceTests
             .Setup(x => x.GetByNormalizedEmailAsync("OKSANA@EXAMPLE.COM", It.IsAny<CancellationToken>()))
             .ReturnsAsync(user);
 
-        var service = new AuthService(repository.Object, tokenService.Object);
+        var service = new AuthService(repository.Object, tokenService.Object, refreshRepository.Object);
 
         var unknownError = await Assert.ThrowsAsync<InvalidCredentialsException>(() => service.LoginAsync(new LoginRequest
         {
@@ -210,6 +229,7 @@ public sealed class AuthServiceTests
 
         Assert.Equal(unknownError.Message, wrongPasswordError.Message);
         tokenService.Verify(x => x.GenerateAccessToken(It.IsAny<User>()), Times.Never);
+        refreshRepository.Verify(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -227,7 +247,7 @@ public sealed class AuthServiceTests
             .Setup(x => x.GetByNormalizedEmailAsync("LEGACY@RECIPESHARE.LOCAL", It.IsAny<CancellationToken>()))
             .ReturnsAsync(user);
 
-        var service = new AuthService(repository.Object, Mock.Of<IJwtTokenService>());
+        var service = CreateService(repository.Object);
 
         await Assert.ThrowsAsync<InvalidCredentialsException>(() => service.LoginAsync(new LoginRequest
         {
@@ -235,4 +255,125 @@ public sealed class AuthServiceTests
             Password = "DemoPassword14"
         }));
     }
+
+    [Fact]
+    public async Task RefreshAsync_WithActiveToken_RevokesOldTokenAndIssuesReplacementPair()
+    {
+        var rawOld = "old-secret-refresh-token";
+        var oldHash = ComputeSha256Hex(rawOld);
+        var user = new User
+        {
+            Id = 7,
+            Email = "oksana@example.com",
+            Roles = [new UserRoleAssignment { UserId = 7, Role = UserRole.Author }]
+        };
+        var stored = new RefreshToken
+        {
+            TokenHash = oldHash,
+            UserId = 7,
+            User = user,
+            ExpiresAt = DateTimeOffset.UtcNow.AddDays(5),
+            IsRevoked = false
+        };
+
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
+        refreshRepository
+            .Setup(x => x.GetByHashAsync(oldHash, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        RefreshToken? replacement = null;
+        refreshRepository
+            .Setup(x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()))
+            .Callback<RefreshToken, CancellationToken>((token, _) => replacement = token)
+            .Returns(Task.CompletedTask);
+
+        var tokenService = new JwtTokenService(
+            Microsoft.Extensions.Options.Options.Create(new JwtOptions
+            {
+                Secret = TestSecret,
+                Issuer = "recipeshare",
+                ExpiryMinutes = 15
+            }));
+
+        var service = new AuthService(Mock.Of<IUserRepository>(), tokenService, refreshRepository.Object);
+        var result = await service.RefreshAsync(new RefreshTokenRequest { RefreshToken = rawOld });
+
+        Assert.True(stored.IsRevoked);
+        Assert.NotNull(replacement);
+        Assert.Equal(7, replacement.UserId);
+        Assert.Equal(ComputeSha256Hex(result.RefreshToken), replacement.TokenHash);
+        Assert.NotEqual(rawOld, result.RefreshToken);
+        Assert.Equal(900, result.ExpiresIn);
+
+        var parsed = new JwtSecurityTokenHandler { MapInboundClaims = false }
+            .ReadJwtToken(result.AccessToken);
+        Assert.Equal(["Author"], parsed.Claims.Where(c => c.Type == "role").Select(c => c.Value));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task RefreshAsync_WhenMissingRevokedOrExpired_ThrowsInvalidRefreshTokenException(
+        bool isMissing,
+        bool isRevoked)
+    {
+        var raw = "some-refresh-token";
+        var hash = ComputeSha256Hex(raw);
+        var stored = isMissing
+            ? null
+            : new RefreshToken
+            {
+                TokenHash = hash,
+                UserId = 7,
+                User = new User { Id = 7, Email = "oksana@example.com" },
+                IsRevoked = isRevoked,
+                ExpiresAt = isRevoked
+                    ? DateTimeOffset.UtcNow.AddDays(1)
+                    : DateTimeOffset.UtcNow.AddMinutes(-1)
+            };
+
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
+        refreshRepository
+            .Setup(x => x.GetByHashAsync(hash, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        var service = CreateService(Mock.Of<IUserRepository>(), refreshRepository.Object);
+
+        await Assert.ThrowsAsync<InvalidRefreshTokenException>(
+            () => service.RefreshAsync(new RefreshTokenRequest { RefreshToken = raw }));
+
+        refreshRepository.Verify(
+            x => x.AddAsync(It.IsAny<RefreshToken>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task LogoutAsync_ForwardsHashedTokenAndUserIdToRepository()
+    {
+        var raw = "session-refresh-token";
+        var expectedHash = ComputeSha256Hex(raw);
+        var refreshRepository = new Mock<IRefreshTokenRepository>();
+        refreshRepository
+            .Setup(x => x.RevokeAsync(expectedHash, 42, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var service = CreateService(Mock.Of<IUserRepository>(), refreshRepository.Object);
+        await service.LogoutAsync(42, new RefreshTokenRequest { RefreshToken = raw });
+
+        refreshRepository.Verify(
+            x => x.RevokeAsync(expectedHash, 42, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    private static string ComputeSha256Hex(string raw) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+
+    private static AuthService CreateService(
+        IUserRepository userRepository,
+        IRefreshTokenRepository? refreshRepository = null) =>
+        new(
+            userRepository,
+            Mock.Of<IJwtTokenService>(),
+            refreshRepository ?? Mock.Of<IRefreshTokenRepository>());
 }

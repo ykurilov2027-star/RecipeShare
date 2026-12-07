@@ -30,8 +30,10 @@ public sealed class ExceptionHandlingMiddleware(
             var (status, title, detail) = exception switch
             {
                 NotFoundException => (StatusCodes.Status404NotFound, "Resource not found", exception.Message),
+                ForbiddenException => (StatusCodes.Status403Forbidden, "Forbidden", exception.Message),
                 ConflictException => (StatusCodes.Status409Conflict, "Conflict", exception.Message),
                 InvalidCredentialsException => (StatusCodes.Status401Unauthorized, "Invalid credentials", exception.Message),
+                InvalidRefreshTokenException => (StatusCodes.Status401Unauthorized, "Invalid refresh token", exception.Message),
                 ValidationException => (StatusCodes.Status422UnprocessableEntity, "Validation failed", exception.Message),
                 ArgumentException or InvalidDataException =>
                     (StatusCodes.Status400BadRequest, "Invalid request", exception.Message),

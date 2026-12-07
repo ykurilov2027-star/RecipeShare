@@ -113,6 +113,15 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
                 recipe.Longitude))
             .FirstOrDefaultAsync(cancellationToken);
 
+    public Task<int?> GetAuthorIdAsync(
+        int recipeId,
+        CancellationToken cancellationToken) =>
+        dbContext.Recipes
+            .AsNoTracking()
+            .Where(recipe => recipe.Id == recipeId)
+            .Select(recipe => (int?)recipe.AuthorId)
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task<RecipeDto?> AddRecipeAsync(
         CreateRecipeRequest request,
         int authorId,
@@ -146,14 +155,14 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
 
     public async Task<RecipeDto?> UpdateRecipeAsync(
         int recipeId,
-        int authorId,
+        int currentUserId,
         UpdateRecipeRequest request,
         Coordinates? coordinates,
         CancellationToken cancellationToken)
     {
         var recipe = await dbContext.Recipes
             .FirstOrDefaultAsync(
-                recipe => recipe.Id == recipeId && recipe.AuthorId == authorId,
+                recipe => recipe.Id == recipeId,
                 cancellationToken);
         if (recipe is null)
         {
@@ -178,15 +187,32 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
             coordinates);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        var authorUsername = await GetAuthorUsernameAsync(authorId, cancellationToken);
+        var authorUsername = await GetAuthorUsernameAsync(recipe.AuthorId, cancellationToken);
         var favoriteCount = await dbContext.UserFavoriteRecipes.CountAsync(
             favorite => favorite.RecipeId == recipe.Id,
             cancellationToken);
         var isFavorite = await dbContext.UserFavoriteRecipes.AnyAsync(
-            favorite => favorite.RecipeId == recipe.Id && favorite.UserId == authorId,
+            favorite => favorite.RecipeId == recipe.Id && favorite.UserId == currentUserId,
             cancellationToken);
 
         return ToRecipeDto(recipe, category.Name, authorUsername, favoriteCount, isFavorite);
+    }
+
+    public async Task<(bool Deleted, string? CoverImagePath)> DeleteRecipeAsync(
+        int recipeId,
+        CancellationToken cancellationToken)
+    {
+        var recipe = await dbContext.Recipes
+            .FirstOrDefaultAsync(recipe => recipe.Id == recipeId, cancellationToken);
+        if (recipe is null)
+        {
+            return (false, null);
+        }
+
+        var coverImagePath = recipe.CoverImagePath;
+        dbContext.Recipes.Remove(recipe);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return (true, coverImagePath);
     }
 
     private Task<Category?> FindCategoryAsync(int categoryId, CancellationToken cancellationToken) =>
@@ -282,13 +308,12 @@ public sealed class RecipeRepository(AppDbContext dbContext) : IRecipeRepository
 
     public async Task<(bool Updated, string? PreviousPath)> UpdateCoverImagePathAsync(
         int recipeId,
-        int authorId,
         string coverImagePath,
         CancellationToken cancellationToken)
     {
         var recipe = await dbContext.Recipes
             .FirstOrDefaultAsync(
-                recipe => recipe.Id == recipeId && recipe.AuthorId == authorId,
+                recipe => recipe.Id == recipeId,
                 cancellationToken);
         if (recipe is null)
         {

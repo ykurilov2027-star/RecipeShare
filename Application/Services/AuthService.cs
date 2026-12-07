@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using RecipeShare.Application.DTOs;
 using RecipeShare.Application.Interfaces;
 using RecipeShare.Domain.Exceptions;
@@ -7,9 +9,11 @@ namespace RecipeShare.Application.Services;
 
 public sealed class AuthService(
     IUserRepository userRepository,
-    IJwtTokenService jwtTokenService)
+    IJwtTokenService jwtTokenService,
+    IRefreshTokenRepository refreshTokenRepository)
 {
     public const int BcryptWorkFactor = 12;
+    private const int RefreshTokenLifetimeDays = 30;
 
     private static readonly string DummyPasswordHash =
         BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString("N"), workFactor: BcryptWorkFactor);
@@ -75,12 +79,67 @@ public sealed class AuthService(
             throw new InvalidCredentialsException();
         }
 
-        return jwtTokenService.GenerateAccessToken(user);
+        var (rawToken, storedToken) = CreateRefreshToken(user.Id);
+        var response = CreateTokenResponse(user, rawToken);
+        await refreshTokenRepository.AddAsync(storedToken, cancellationToken);
+        return response;
     }
+
+    public async Task<TokenResponse> RefreshAsync(
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var storedToken = await refreshTokenRepository.GetByHashAsync(
+            HashToken(request.RefreshToken),
+            cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+
+        if (storedToken is null || storedToken.IsRevoked || storedToken.ExpiresAt <= now)
+        {
+            throw new InvalidRefreshTokenException();
+        }
+
+        var (rawToken, replacement) = CreateRefreshToken(storedToken.UserId);
+        var response = CreateTokenResponse(storedToken.User, rawToken);
+        storedToken.IsRevoked = true;
+        await refreshTokenRepository.AddAsync(replacement, cancellationToken);
+        return response;
+    }
+
+    public Task LogoutAsync(
+        int userId,
+        RefreshTokenRequest request,
+        CancellationToken cancellationToken = default) =>
+        refreshTokenRepository.RevokeAsync(
+            HashToken(request.RefreshToken),
+            userId,
+            cancellationToken);
 
     internal static bool IsBcryptHash(string? hash) =>
         !string.IsNullOrEmpty(hash) &&
         hash.StartsWith("$2", StringComparison.Ordinal);
+
+    internal static string HashToken(string rawToken) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken)));
+
+    private TokenResponse CreateTokenResponse(User user, string refreshToken)
+    {
+        var access = jwtTokenService.GenerateAccessToken(user);
+        return new TokenResponse(access.AccessToken, refreshToken, access.ExpiresIn);
+    }
+
+    private static (string RawToken, RefreshToken StoredToken) CreateRefreshToken(int userId)
+    {
+        var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var now = DateTimeOffset.UtcNow;
+        return (rawToken, new RefreshToken
+        {
+            TokenHash = HashToken(rawToken),
+            UserId = userId,
+            CreatedAt = now,
+            ExpiresAt = now.AddDays(RefreshTokenLifetimeDays)
+        });
+    }
 
     private static string? NormalizeDisplayName(string? displayName) =>
         string.IsNullOrWhiteSpace(displayName) ? null : displayName.Trim();

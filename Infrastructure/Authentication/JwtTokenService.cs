@@ -3,6 +3,7 @@ using System.Security.Claims;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
+using RecipeShare.Application.Authorization;
 using RecipeShare.Application.DTOs;
 using RecipeShare.Application.Interfaces;
 using RecipeShare.Models;
@@ -11,7 +12,7 @@ namespace RecipeShare.Infrastructure.Authentication;
 
 public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenService
 {
-    public TokenResponse GenerateAccessToken(User user)
+    public AccessTokenResult GenerateAccessToken(User user)
     {
         var settings = options.Value;
         var now = DateTime.UtcNow;
@@ -32,6 +33,12 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenSer
                 .Distinct()
                 .Select(role => new Claim("role", role.ToString())));
 
+        claims.AddRange(
+            user.Roles
+                .SelectMany(assignment => RoleAuthorities.ForRole(assignment.Role))
+                .Distinct()
+                .Select(authority => new Claim("authority", authority.ToString())));
+
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(settings.Secret));
         var token = new JwtSecurityToken(
             issuer: settings.Issuer,
@@ -40,7 +47,7 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenSer
             expires: now.AddMinutes(settings.ExpiryMinutes),
             signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
 
-        return new TokenResponse(
+        return new AccessTokenResult(
             new JwtSecurityTokenHandler().WriteToken(token),
             settings.ExpiryMinutes * 60);
     }

@@ -5,5 +5,5 @@ namespace RecipeShare.Application.Interfaces;
 
 public interface IJwtTokenService
 {
-    TokenResponse GenerateAccessToken(User user);
+    AccessTokenResult GenerateAccessToken(User user);
 }

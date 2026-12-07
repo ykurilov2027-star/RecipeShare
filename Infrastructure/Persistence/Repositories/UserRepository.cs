@@ -52,13 +52,34 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
                     user.NormalizedEmail == normalizedLogin,
                 cancellationToken);
 
-    public Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken) =>
+    public Task<User?> GetByIdAsync(int id, CancellationToken cancellationToken = default) =>
         dbContext.Users
             .AsNoTracking()
             .Include(user => user.Roles)
             .FirstOrDefaultAsync(
                 user => user.Id == id,
                 cancellationToken);
+
+    public async Task SetRoleAsync(
+        int userId,
+        UserRole role,
+        bool granted,
+        CancellationToken cancellationToken = default)
+    {
+        var roleName = role.ToString();
+        if (granted)
+        {
+            await dbContext.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "UserRoles" ("UserId", "Role") VALUES ({userId}, {roleName}) ON CONFLICT DO NOTHING""",
+                cancellationToken);
+        }
+        else
+        {
+            await dbContext.Set<UserRoleAssignment>()
+                .Where(item => item.UserId == userId && item.Role == role)
+                .ExecuteDeleteAsync(cancellationToken);
+        }
+    }
 
     private static bool IsUniqueConstraintViolation(DbUpdateException exception)
     {

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using RecipeShare.Application.DTOs;
+using RecipeShare.Application.Interfaces;
 using RecipeShare.Data;
 using RecipeShare.Models;
 using Xunit;
@@ -72,17 +73,34 @@ public abstract class IntegrationTestBase(
         }
 
         var suffix = Guid.NewGuid().ToString("N");
+        var password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
         var registrationResponse = await Client.PostAsJsonAsync(
             "/api/registrations",
             new RegisterUserRequest
             {
                 Username = $"integration-{suffix[..12]}",
                 Email = $"integration-{suffix}@example.test",
-                Password = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24))
+                Password = password
             });
         registrationResponse.EnsureSuccessStatusCode();
         var registration = (await registrationResponse.Content
             .ReadFromJsonAsync<CreateRegistrationResponse>())!;
+
+        await using (var scope = Factory.Services.CreateAsyncScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            await users.SetRoleAsync(registration.Registration.Id, UserRole.Author, granted: true);
+        }
+
+        var loginResponse = await Client.PostAsJsonAsync(
+            "/api/registrations/login",
+            new SignInRequest
+            {
+                Login = registration.Registration.Email,
+                Password = password
+            });
+        loginResponse.EnsureSuccessStatusCode();
+
         return new UserDto(
             registration.Registration.Id,
             registration.Registration.Username,

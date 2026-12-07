@@ -134,11 +134,13 @@ public static class ServiceCollectionExtensions
         services.AddScoped<PerformanceDataSeeder>();
         services.AddScoped<IRecipeRepository, RecipeRepository>();
         services.AddScoped<IUserRepository, UserRepository>();
+        services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
     }
 
     private static void AddApplicationServices(IServiceCollection services)
     {
         services.AddScoped<AuthService>();
+        services.AddScoped<UserRoleService>();
         services.AddScoped<RecipeService>();
         services.AddScoped<UserService>();
         services.AddSingleton<IBackgroundTaskQueue, BackgroundTaskQueue>();

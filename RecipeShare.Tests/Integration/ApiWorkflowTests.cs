@@ -7,7 +7,9 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using RecipeShare.Application.DTOs;
+using RecipeShare.Application.Interfaces;
 using RecipeShare.Data;
+using RecipeShare.Models;
 using Xunit;
 
 namespace RecipeShare.Tests.Integration;
@@ -83,6 +85,21 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
             missingJobResponse.Content.Headers.ContentType?.MediaType);
 
         var categoryId = await SeedCategoryAsync("Dinner");
+        var memberCreateResponse = await _client.PostAsJsonAsync(
+            "/api/recipes",
+            new CreateRecipeRequest
+            {
+                Title = "Member blocked",
+                Description = "Should be forbidden before Author role.",
+                Ingredients = "Flour",
+                Instructions = "Bake",
+                CookingTimeInMinutes = 10,
+                CategoryId = categoryId
+            });
+        Assert.Equal(HttpStatusCode.Forbidden, memberCreateResponse.StatusCode);
+
+        await GrantAuthorAndRefreshCookieAsync(_client, account.Id, account.Email, password);
+
         var invalidRecipeResponse = await _client.PostAsJsonAsync(
             "/api/recipes",
             new
@@ -133,6 +150,10 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
                 Password = password
             });
         Assert.Equal(HttpStatusCode.Created, otherRegisterResponse.StatusCode);
+        var otherAccount = (await otherRegisterResponse.Content
+            .ReadFromJsonAsync<CreateRegistrationResponse>())!.Registration;
+        await GrantAuthorAndRefreshCookieAsync(otherClient, otherAccount.Id, otherAccount.Email, password);
+
         var nonOwnerUpdateResponse = await otherClient.PutAsJsonAsync(
             $"/api/recipes/{recipe.Id}",
             new UpdateRecipeRequest
@@ -144,7 +165,7 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
                 CookingTimeInMinutes = 40,
                 CategoryId = categoryId
             });
-        Assert.Equal(HttpStatusCode.NotFound, nonOwnerUpdateResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, nonOwnerUpdateResponse.StatusCode);
 
         var updateResponse = await _client.PutAsJsonAsync(
             $"/api/recipes/{recipe.Id}",
@@ -288,6 +309,24 @@ public sealed class ApiWorkflowTests(SqliteApiTestFactory factory)
         Assert.Equal(
             "application/problem+json",
             unknownRouteResponse.Content.Headers.ContentType?.MediaType);
+    }
+
+    private async Task GrantAuthorAndRefreshCookieAsync(
+        HttpClient client,
+        int userId,
+        string email,
+        string password)
+    {
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            await users.SetRoleAsync(userId, UserRole.Author, granted: true);
+        }
+
+        var loginResponse = await client.PostAsJsonAsync(
+            "/api/registrations/login",
+            new SignInRequest { Login = email, Password = password });
+        loginResponse.EnsureSuccessStatusCode();
     }
 
     private async Task<int> SeedCategoryAsync(string name)
