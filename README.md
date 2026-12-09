@@ -66,7 +66,7 @@ dotnet ef database update
 Команда нижче запускає unit та SQLite workflow тести й завершується помилкою, якщо line coverage нижче 80%:
 
 ```powershell
-dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests|FullyQualifiedName~AuthorizationEndpointsTests" /p:CollectCoverage=true
+dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests|FullyQualifiedName~AuthorizationEndpointsTests|FullyQualifiedName~SecurityAndOAuthTests" /p:CollectCoverage=true
 ```
 
 ## Оптимізація запитів та індекси (Практична робота 11)
@@ -177,4 +177,42 @@ LIMIT 20 OFFSET 0;
     ```powershell
     dotnet run --project RecipeShare.csproj -- --GrantAdmin admin@example.com
     ```
+
+## Захист від типових атак, CORS, CSRF та HTTPS 
+
+- **CORS (`Options/CorsOptions.cs`)**:
+  - Налаштовується через секцію `Cors:AllowedOrigins` (масив явних HTTP/HTTPS origin-адрес; wildcard `*` заборонений валідацією опцій). За замовчуванням список порожній (fail-closed для сторонніх доменів), оскільки вбудований інтерфейс із `wwwroot` працює за схемою same-origin. За заданих `AllowedOrigins` дозволяються методи `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS` і заголовки `Authorization`, `Content-Type`, `X-XSRF-TOKEN`.
+- **Захист від CSRF (`CsrfProtectionMiddleware` і `SecurityController`)**:
+  - **Для Bearer JWT API (`/auth/*`, `/api/recipes/*`, `/users/*`)** CSRF не застосовується, адже токен передається явно в заголовку `Authorization: Bearer`, а не надсилається браузером автоматично.
+  - **Для cookie-сесій (`RecipeShare.Auth` у `/api/registrations/*` та SPA)**: діють `HttpOnly`, `SameSite=Strict`, `SecurePolicy = Always` поза `Development`, а також `CsrfProtectionMiddleware`, який на небезпечних методах блокує `Sec-Fetch-Site: cross-site` або недовірений `Origin`/`Referer` (`403 ProblemDetails`) і перевіряє anti-forgery токен (`GET /api/security/csrf` → заголовок `X-XSRF-TOKEN` + cookie `RecipeShare.Antiforgery`), інтегрований у `wwwroot/app.js`.
+- **HTTPS, HSTS та заголовки безпеки (`SecurityHeadersMiddleware`)**:
+  - Поза `Development`/`Testing` увімкнено `UseHsts()` (`MaxAge = 365 днів`, `IncludeSubDomains = true`) та `UseHttpsRedirection()`.
+  - Усі відповіді отримують заголовки `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Permitted-Cross-Domain-Policies: none`, `Permissions-Policy: geolocation=(), camera=(), microphone=()` і політику `Content-Security-Policy` (строга `default-src 'none'; frame-ancestors 'none'` для API та обмежена CSP для `wwwroot` і Swagger у `Development`).
+
+## Зовнішня автентифікація (OAuth 2.0), керування секретами та валідація 
+- **OAuth 2.0 Authorization Code Flow з PKCE (`ExternalAuthController`, `ExternalAuthService`, `OAuthProviderClient`)**:
+  - `GET /auth/external/{provider}/login` генерує одноразовий `state` і пару PKCE (`code_verifier` / `code_challenge` за `S256`), зберігає очікуваний стан у `IMemoryCache` на 5 хвилин і перенаправляє користувача (`302 Found`) на `AuthorizationEndpoint` провайдера (наприклад, `GitHub` або `Google`).
+  - `GET /auth/external/{provider}/callback` перевіряє й негайно видаляє одноразовий `state`, обмінює `code` через `TokenEndpoint` із `client_secret` та `code_verifier`, запитує профіль (`UserInfoEndpoint` та опціонально `EmailsEndpoint`), вимагає підтверджений email, прив’язує або створює `User` у таблиці `ExternalLogins` (міграція `AddExternalLogins`) з роллю `Member` і непридатним для парольного входу маркером, та видає пару `TokenResponse` (`AccessToken` + `RefreshToken`).
+  - Приклад конфігурації провайдера поза кодом (`user-secrets` / змінні оточення):
+    - `OAuth__Providers__GitHub__Enabled=true`
+    - `OAuth__Providers__GitHub__ClientId=...`
+    - `OAuth__Providers__GitHub__ClientSecret=...`
+    - `OAuth__Providers__GitHub__AuthorizationEndpoint=https://github.com/login/oauth/authorize`
+    - `OAuth__Providers__GitHub__TokenEndpoint=https://github.com/login/oauth/access_token`
+    - `OAuth__Providers__GitHub__UserInfoEndpoint=https://api.github.com/user`
+    - `OAuth__Providers__GitHub__EmailsEndpoint=https://api.github.com/user/emails`
+    - `OAuth__Providers__GitHub__Scopes__0=read:user`, `OAuth__Providers__GitHub__Scopes__1=user:email`
+- **Зберігання та ротація секретів**:
+  - Усі секрети (`ConnectionStrings:DefaultConnection`, `Geoapify:ApiKey`, `Jwt:Secret`, `Jwt:PreviousSecrets`, `OAuth:Providers:*:ClientSecret`) зберігаються виключно у `user-secrets` або змінних оточення (`ValidateOnStart()`).
+  - **Безперервна ротація ключа JWT (`Jwt:PreviousSecrets`)**: `JwtTokenService` підписує нові токени активним `Jwt:Secret` (із `kid`), а `JwtBearer` приймає як поточний ключ, так і ключі з `Jwt:PreviousSecrets` протягом вікна життя access-токена (`Jwt:ExpiryMinutes`, 15 хв), після чого старий секрет безпечно видаляється без переривання сесій.
+- **Обмеження запитів, масове призначення та безпечна обробка помилок**:
+  - `RequestBodySizeMiddleware` та `RequestLimitsOptions:MaxJsonBodyBytes` (за замовчуванням 1 МБ) обмежують розмір JSON/non-multipart тіл запиту (`413 Payload Too Large`), тоді як завантаження обкладинок обмежене `FileStorage:MaxFileSizeMb` (5 МБ).
+  - Вхідні моделі представлені закритими DTO без прив’язки до EF-сутностей або привілейованих полів (`Roles`, `AuthorId`, `Id` не приймаються з тіла запиту).
+  - `ExceptionHandlingMiddleware` приховує внутрішні деталі та stack trace у відповідях (`500` повертає лише узагальнений RFC 7807 `ProblemDetails` із `traceId`), а `JwtBearerOptions.IncludeErrorDetails = false`.
+- **Чек-лист захищеності**:
+  - Секрети винесено з вихідного коду та проходять `ValidateOnStart()`; підтримується ротація `Jwt:Secret` через `Jwt:PreviousSecrets`.
+  - Вхідні DTO валідуються (`NotWhiteSpace`, `Password`, `Range`, `MaxLength`) і захищені від mass assignment.
+  - Обмежено розмір запитів (`MaxJsonBodyBytes`) і завантажуваних файлів (`MaxFileSizeMb` + перевірка сигнатур PNG/JPEG).
+  - Налаштовано CORS (без wildcard), HTTPS/HSTS, security headers (зокрема CSP) і CSRF-захист для cookie-сесій.
+  - Працює RBAC + `Authority` + перевірка власника ресурсу (`401`/`403`) та OAuth 2.0 + PKCE + одноразовий `state`.
 

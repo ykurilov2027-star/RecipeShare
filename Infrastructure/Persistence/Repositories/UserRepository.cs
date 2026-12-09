@@ -81,6 +81,43 @@ public sealed class UserRepository(AppDbContext dbContext) : IUserRepository
         }
     }
 
+    public Task<User?> GetByExternalLoginAsync(
+        string provider,
+        string providerUserId,
+        CancellationToken cancellationToken = default) =>
+        dbContext.Users
+            .AsNoTracking()
+            .Include(user => user.Roles)
+            .SingleOrDefaultAsync(
+                user => user.ExternalLogins.Any(login =>
+                    login.Provider == provider &&
+                    login.ProviderUserId == providerUserId),
+                cancellationToken);
+
+    public async Task LinkExternalLoginAsync(
+        int userId,
+        string provider,
+        string providerUserId,
+        CancellationToken cancellationToken = default)
+    {
+        dbContext.ExternalLogins.Add(new ExternalLogin
+        {
+            UserId = userId,
+            Provider = provider,
+            ProviderUserId = providerUserId,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
+        {
+            throw new ConflictException("This external account is already linked.");
+        }
+    }
+
     private static bool IsUniqueConstraintViolation(DbUpdateException exception)
     {
         if (exception.InnerException is SqliteException

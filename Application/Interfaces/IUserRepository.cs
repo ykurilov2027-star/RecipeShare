@@ -26,4 +26,15 @@ public interface IUserRepository
         UserRole role,
         bool granted,
         CancellationToken cancellationToken = default);
+
+    Task<User?> GetByExternalLoginAsync(
+        string provider,
+        string providerUserId,
+        CancellationToken cancellationToken = default);
+
+    Task LinkExternalLoginAsync(
+        int userId,
+        string provider,
+        string providerUserId,
+        CancellationToken cancellationToken = default);
 }

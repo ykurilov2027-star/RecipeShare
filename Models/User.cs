@@ -21,6 +21,9 @@ public class User
     public ICollection<UserRoleAssignment> Roles { get; set; } =
         new List<UserRoleAssignment>();
 
+    public ICollection<ExternalLogin> ExternalLogins { get; set; } =
+        new List<ExternalLogin>();
+
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 
     public ICollection<UserFavoriteRecipe> FavoriteRecipes { get; set; } =

@@ -50,10 +50,31 @@ function reportSuccess(title, detail) {
   window.setTimeout(() => toast.remove(), 3600);
 }
 
+function getCookieValue(name) {
+  const prefix = `${name}=`;
+  const entry = document.cookie.split(";").map(part => part.trim()).find(part => part.startsWith(prefix));
+  return entry ? decodeURIComponent(entry.slice(prefix.length)) : null;
+}
+
+async function ensureCsrfToken() {
+  const existing = getCookieValue("XSRF-TOKEN");
+  if (existing) return existing;
+  const response = await fetch("/api/security/csrf", { method: "GET" });
+  if (!response.ok) return null;
+  const data = await response.json().catch(() => null);
+  return data?.token ?? getCookieValue("XSRF-TOKEN");
+}
+
 async function apiRequest(url, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = new Headers(options.headers || {});
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && !headers.has("Authorization") && !headers.has("X-XSRF-TOKEN")) {
+    const csrfToken = await ensureCsrfToken();
+    if (csrfToken) headers.set("X-XSRF-TOKEN", csrfToken);
+  }
   let response;
   try {
-    response = await fetch(url, options);
+    response = await fetch(url, { ...options, headers });
   } catch (error) {
     if (error.name === "AbortError") throw error;
     reportError(null, "Не вдалося з’єднатися із сервером", "Перевірте підключення та спробуйте ще раз.");

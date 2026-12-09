@@ -28,9 +28,15 @@ public static class ServiceCollectionExtensions
 
         services.AddRecipeShareDocumentation(environment.ApplicationName);
         services.AddProblemDetails();
+        services.AddHsts(options =>
+        {
+            options.MaxAge = TimeSpan.FromDays(365);
+            options.IncludeSubDomains = true;
+        });
 
         services.AddRecipeShareAuthentication(configuration, environment);
         AddRecipeShareOptions(services, configuration);
+        AddRecipeShareCors(services, configuration);
         AddGeocodingServices(services, configuration);
         AddPersistenceServices(services);
         AddApplicationServices(services);
@@ -90,6 +96,56 @@ public static class ServiceCollectionExtensions
                 options => options.CacheSize > 0,
                 "Geoapify:CacheSize must be positive.")
             .ValidateOnStart();
+
+        services.AddOptions<RequestLimitsOptions>()
+            .Bind(configuration.GetSection(RequestLimitsOptions.SectionName))
+            .Validate(
+                options => options.MaxJsonBodyBytes is >= 1024 and <= 104_857_600,
+                "RequestLimits:MaxJsonBodyBytes must be between 1024 and 104857600 bytes.")
+            .ValidateOnStart();
+
+        services.AddOptions<CorsOptions>()
+            .Bind(configuration.GetSection(CorsOptions.SectionName))
+            .Validate(
+                options => options.AllowedOrigins.All(origin =>
+                    !string.IsNullOrWhiteSpace(origin) &&
+                    origin.Trim() != "*" &&
+                    Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var uri) &&
+                    (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)),
+                "Cors:AllowedOrigins entries must be explicit HTTP or HTTPS origins (wildcards are not allowed).")
+            .ValidateOnStart();
+    }
+
+    private static void AddRecipeShareCors(
+        IServiceCollection services,
+        IConfiguration configuration)
+    {
+        var corsSettings = configuration.GetSection(CorsOptions.SectionName).Get<CorsOptions>() ?? new CorsOptions();
+        var origins = corsSettings.AllowedOrigins
+            .Where(origin => !string.IsNullOrWhiteSpace(origin))
+            .Select(origin => origin.Trim().TrimEnd('/'))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        services.AddCors(options =>
+        {
+            options.AddPolicy(CorsOptions.PolicyName, policy =>
+            {
+                if (origins.Length == 0)
+                {
+                    return;
+                }
+
+                policy.WithOrigins(origins)
+                    .WithMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                    .WithHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN");
+
+                if (corsSettings.AllowCredentials)
+                {
+                    policy.AllowCredentials();
+                }
+            });
+        });
     }
 
     private static void AddGeocodingServices(

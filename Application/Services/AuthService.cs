@@ -79,6 +79,13 @@ public sealed class AuthService(
             throw new InvalidCredentialsException();
         }
 
+        return await IssueTokensAsync(user, cancellationToken);
+    }
+
+    public async Task<TokenResponse> IssueTokensAsync(
+        User user,
+        CancellationToken cancellationToken = default)
+    {
         var (rawToken, storedToken) = CreateRefreshToken(user.Id);
         var response = CreateTokenResponse(user, rawToken);
         await refreshTokenRepository.AddAsync(storedToken, cancellationToken);

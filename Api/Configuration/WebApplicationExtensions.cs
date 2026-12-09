@@ -2,6 +2,7 @@ using RecipeShare.Api.Middleware;
 using RecipeShare.Application.Interfaces;
 using RecipeShare.Infrastructure.Persistence;
 using RecipeShare.Models;
+using RecipeShare.Options;
 
 namespace RecipeShare.Api.Configuration;
 
@@ -54,12 +55,23 @@ public static class WebApplicationExtensions
 
     public static WebApplication UseRecipeSharePipeline(this WebApplication app)
     {
+        app.UseMiddleware<SecurityHeadersMiddleware>();
+        app.UseMiddleware<RequestBodySizeMiddleware>();
         app.UseMiddleware<ExceptionHandlingMiddleware>();
         app.UseStatusCodePages();
+
+        if (!app.Environment.IsDevelopment() && !app.Environment.IsEnvironment("Testing"))
+        {
+            app.UseHsts();
+            app.UseHttpsRedirection();
+        }
+
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.UseRouting();
+        app.UseCors(CorsOptions.PolicyName);
         app.UseAuthentication();
+        app.UseMiddleware<CsrfProtectionMiddleware>();
 
         if (app.Environment.IsDevelopment())
         {

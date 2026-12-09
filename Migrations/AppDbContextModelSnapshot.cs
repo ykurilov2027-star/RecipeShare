@@ -32,6 +32,38 @@ namespace RecipeShare.Migrations
                     b.ToTable("Categories");
                 });
 
+            modelBuilder.Entity("RecipeShare.Models.ExternalLogin", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProviderUserId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("Provider", "ProviderUserId")
+                        .IsUnique();
+
+                    b.ToTable("ExternalLogins", (string)null);
+                });
+
             modelBuilder.Entity("RecipeShare.Models.Recipe", b =>
                 {
                     b.Property<int>("Id")
@@ -205,6 +237,17 @@ namespace RecipeShare.Migrations
                     b.ToTable("UserRoles", (string)null);
                 });
 
+            modelBuilder.Entity("RecipeShare.Models.ExternalLogin", b =>
+                {
+                    b.HasOne("RecipeShare.Models.User", "User")
+                        .WithMany("ExternalLogins")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("RecipeShare.Models.Recipe", b =>
                 {
                     b.HasOne("RecipeShare.Models.User", "Author")
@@ -275,6 +318,8 @@ namespace RecipeShare.Migrations
 
             modelBuilder.Entity("RecipeShare.Models.User", b =>
                 {
+                    b.Navigation("ExternalLogins");
+
                     b.Navigation("FavoriteRecipes");
 
                     b.Navigation("Recipes");

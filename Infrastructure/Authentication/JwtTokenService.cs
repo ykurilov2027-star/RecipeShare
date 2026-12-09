@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
@@ -39,7 +40,7 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenSer
                 .Distinct()
                 .Select(authority => new Claim("authority", authority.ToString())));
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(settings.Secret));
+        var key = CreateSigningKey(settings.Secret);
         var token = new JwtSecurityToken(
             issuer: settings.Issuer,
             claims: claims,
@@ -50,5 +51,15 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options) : IJwtTokenSer
         return new AccessTokenResult(
             new JwtSecurityTokenHandler().WriteToken(token),
             settings.ExpiryMinutes * 60);
+    }
+
+    public static SymmetricSecurityKey CreateSigningKey(string secret)
+    {
+        var bytes = Encoding.UTF8.GetBytes(secret);
+        var key = new SymmetricSecurityKey(bytes)
+        {
+            KeyId = Convert.ToHexString(SHA256.HashData(bytes))[..16]
+        };
+        return key;
     }
 }

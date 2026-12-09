@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using RecipeShare.Application.Interfaces;
+using RecipeShare.Application.Options;
+using RecipeShare.Application.Services;
 using RecipeShare.Infrastructure.Authentication;
 using RecipeShare.Models;
 
@@ -26,6 +28,11 @@ public static class AuthenticationExtensions
                     Encoding.UTF8.GetByteCount(options.Secret) >= 32,
                 "Jwt:Secret must contain at least 32 UTF-8 bytes. Supply a random secret outside source control.")
             .Validate(
+                options => options.PreviousSecrets.All(previous =>
+                    !string.IsNullOrWhiteSpace(previous) &&
+                    Encoding.UTF8.GetByteCount(previous) >= 32),
+                "Each entry in Jwt:PreviousSecrets must contain at least 32 UTF-8 bytes.")
+            .Validate(
                 options => !string.IsNullOrWhiteSpace(options.Issuer),
                 "Jwt:Issuer is required.")
             .Validate(
@@ -33,7 +40,30 @@ public static class AuthenticationExtensions
                 "Jwt:ExpiryMinutes must be between 1 and 60.")
             .ValidateOnStart();
 
+        services.AddOptions<OAuthOptions>()
+            .Bind(configuration.GetSection(OAuthOptions.SectionName))
+            .Validate(
+                options => options.Providers.Values
+                    .Where(provider => provider.Enabled)
+                    .All(IsValidOAuthProvider),
+                "Enabled OAuth providers require ClientId, ClientSecret, and valid AuthorizationEndpoint, TokenEndpoint, and UserInfoEndpoint URLs.")
+            .ValidateOnStart();
+
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
+        services.AddHttpClient<IOAuthProviderClient, OAuthProviderClient>(client =>
+            client.Timeout = TimeSpan.FromSeconds(10));
+        services.AddScoped<ExternalAuthService>();
+
+        services.AddAntiforgery(options =>
+        {
+            options.Cookie.Name = "RecipeShare.Antiforgery";
+            options.Cookie.HttpOnly = true;
+            options.Cookie.SameSite = SameSiteMode.Strict;
+            options.Cookie.SecurePolicy = environment.IsDevelopment()
+                ? CookieSecurePolicy.SameAsRequest
+                : CookieSecurePolicy.Always;
+            options.HeaderName = "X-XSRF-TOKEN";
+        });
 
         services.AddAuthentication(options =>
             {
@@ -82,6 +112,14 @@ public static class AuthenticationExtensions
             .Configure<IOptions<JwtOptions>>((bearer, jwt) =>
             {
                 var settings = jwt.Value;
+                var signingKeys = new List<SecurityKey>
+                {
+                    JwtTokenService.CreateSigningKey(settings.Secret)
+                };
+                signingKeys.AddRange(settings.PreviousSecrets
+                    .Where(secret => !string.IsNullOrWhiteSpace(secret))
+                    .Select(JwtTokenService.CreateSigningKey));
+
                 bearer.MapInboundClaims = false;
                 bearer.IncludeErrorDetails = false;
                 bearer.TokenValidationParameters = new TokenValidationParameters
@@ -93,8 +131,7 @@ public static class AuthenticationExtensions
                     RequireExpirationTime = true,
                     RequireSignedTokens = true,
                     ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = new SymmetricSecurityKey(
-                        Encoding.UTF8.GetBytes(settings.Secret)),
+                    IssuerSigningKeys = signingKeys,
                     ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     ClockSkew = TimeSpan.Zero,
                     NameClaimType = "sub",
@@ -135,4 +172,16 @@ public static class AuthenticationExtensions
 
         return services;
     }
+
+    private static bool IsValidOAuthProvider(OAuthProviderOptions provider) =>
+        !string.IsNullOrWhiteSpace(provider.ClientId) &&
+        !string.IsNullOrWhiteSpace(provider.ClientSecret) &&
+        IsHttpUrl(provider.AuthorizationEndpoint) &&
+        IsHttpUrl(provider.TokenEndpoint) &&
+        IsHttpUrl(provider.UserInfoEndpoint) &&
+        (string.IsNullOrWhiteSpace(provider.EmailsEndpoint) || IsHttpUrl(provider.EmailsEndpoint));
+
+    private static bool IsHttpUrl(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp);
 }

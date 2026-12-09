@@ -1,5 +1,3 @@
-using System.Text.Json;
-using Microsoft.AspNetCore.Mvc;
 using RecipeShare.Domain.Exceptions;
 
 namespace RecipeShare.Api.Middleware;
@@ -8,7 +6,6 @@ public sealed class ExceptionHandlingMiddleware(
     RequestDelegate next,
     ILogger<ExceptionHandlingMiddleware> logger)
 {
-    private static readonly JsonSerializerOptions ProblemJsonOptions = new(JsonSerializerDefaults.Web);
 
     public async Task InvokeAsync(HttpContext context)
     {
@@ -35,6 +32,8 @@ public sealed class ExceptionHandlingMiddleware(
                 InvalidCredentialsException => (StatusCodes.Status401Unauthorized, "Invalid credentials", exception.Message),
                 InvalidRefreshTokenException => (StatusCodes.Status401Unauthorized, "Invalid refresh token", exception.Message),
                 ValidationException => (StatusCodes.Status422UnprocessableEntity, "Validation failed", exception.Message),
+                BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge } =>
+                    (StatusCodes.Status413PayloadTooLarge, "Payload too large", "Request body exceeds the maximum allowed size."),
                 ArgumentException or InvalidDataException =>
                     (StatusCodes.Status400BadRequest, "Invalid request", exception.Message),
                 _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred", "An unexpected error occurred.")
@@ -50,27 +49,16 @@ public sealed class ExceptionHandlingMiddleware(
             }
 
             context.Response.Clear();
-            context.Response.StatusCode = status;
-            context.Response.ContentType = "application/problem+json";
+            var errors = exception is ValidationException validationException && validationException.Errors.Count > 0
+                ? validationException.Errors
+                : null;
 
-            var problem = new ProblemDetails
-            {
-                Status = status,
-                Title = title,
-                Detail = detail,
-                Instance = context.Request.Path
-            };
-            problem.Extensions["traceId"] = context.TraceIdentifier;
-
-            if (exception is ValidationException validationException && validationException.Errors.Count > 0)
-            {
-                problem.Extensions["errors"] = validationException.Errors;
-            }
-
-            await JsonSerializer.SerializeAsync(
-                context.Response.Body,
-                problem,
-                ProblemJsonOptions,
+            await ProblemDetailsWriter.WriteAsync(
+                context,
+                status,
+                title,
+                detail,
+                errors,
                 context.RequestAborted);
         }
     }

@@ -1,4 +1,4 @@
 namespace RecipeShare.Domain.Exceptions;
 
-public sealed class InvalidCredentialsException()
-    : Exception("Invalid email or password.");
+public sealed class InvalidCredentialsException(string message = "Invalid email or password.")
+    : Exception(message);
