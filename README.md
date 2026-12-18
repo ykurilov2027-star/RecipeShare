@@ -1,218 +1,272 @@
 # RecipeShare API
 
-Початковий Web API для платформи обміну кулінарними рецептами на ASP.NET Core з SQLite.
+Веб-API на ASP.NET Core (.NET 10) та Entity Framework Core для платформи обміну кулінарними рецептами з вбудованим SPA-інтерфейсом (`wwwroot/`).
 
-## Вимоги
+## Вимоги та швидкий старт
 
 - .NET 10 SDK
-
-## Запуск
+- Docker (опціонально — лише для запуску інтеграційних тестів на Testcontainers PostgreSQL)
 
 ```powershell
 dotnet restore
+dotnet tool restore
+dotnet ef database update --project RecipeShare.csproj
+
 dotnet user-secrets set "ConnectionStrings:DefaultConnection" "Data Source=recipes.Development.db" --project RecipeShare.csproj
 dotnet user-secrets set "Geoapify:ApiKey" "<your-geoapify-api-key>" --project RecipeShare.csproj
 dotnet user-secrets set "Jwt:Secret" "<random-32-plus-byte-secret>" --project RecipeShare.csproj
-dotnet run
+
+dotnet run --project RecipeShare.csproj
 ```
 
-У середовищі розробки документація Swagger доступна за адресою `/swagger`.
-Перевірити стан API можна запитом `GET /api/health`.
+У середовищі `Development` інтерактивна документація Swagger доступна за адресою `/swagger`. Перевірити стан API можна запитом `GET /api/health`.
 
-## Моделі
-
-- `Category` — категорія рецептів.
-- `Recipe` — рецепт із описом, інгредієнтами, інструкціями, часом приготування та категорією.
-- `User` — обліковий запис із нормалізованими логіном та email; пароль зберігається лише як хеш.
-- `UserFavoriteRecipe` — зв’язок користувача з обраним рецептом.
-
-Локальний рядок підключення зберігається в User Secrets, а не в `appsettings.Development.json`. Для Staging і Production задайте `ConnectionStrings__DefaultConnection` через секрети середовища виконання.
-
-## API реєстрацій і рецептів
-
-Фронтенд обслуговується цим самим ASP.NET Core застосунком із `wwwroot` і викликає API відносними URL, тому запити є same-origin і окрема CORS-політика не потрібна.
-
-- `POST /api/registrations` — створити акаунт за `Username`, `Email`, `Password`; відповідь із `Registration` та `JobId` встановлює HttpOnly cookie і запускає фонове надсилання підтвердження.
-- `GET /jobs/{id}` — отримати стан фонового надсилання (`Pending`, `Processing`, `Done`, `Failed` або `Cancelled`); для невідомого `id` повертається `404 Problem Details`.
-- `POST /api/registrations/login` — увійти за `Login` (ім’я або email) і `Password`.
-- `GET /api/registrations/me` — отримати поточний акаунт (`204`, якщо сесії немає); `POST /api/registrations/logout` — завершити сесію.
-- `GET /api/recipes` — публічний список із параметрами `Page`, `PageSize` (1–100), `Search`, `CategoryId`, `SortBy` (`title`, `categoryName`, `cookingTimeInMinutes`) та `Order` (`asc`, `desc`). Відповідь містить `Items`, `Page`, `PageSize`, `TotalCount`; елементи — `AuthorUsername`, `FavoriteCount` і `IsFavorite` разом із даними рецепта.
-- `GET /api/recipes/mine` — рецепти поточного користувача.
-- `GET /api/recipes/favorites` — обране поточного користувача.
-- `POST /api/recipes/{id}/favorite` і `DELETE /api/recipes/{id}/favorite` — додати або прибрати рецепт з обраного.
-- `GET /api/recipes/{id}` — деталі рецепта з категорією.
-- `POST /api/recipes` — створити рецепт від імені поточного користувача.
-- `PUT /api/recipes/{id}` — оновити рецепт; `POST /api/recipes/{id}/cover` — завантажити обкладинку (поле `file` у `multipart/form-data`). Обидві операції доступні лише автору.
-- `GET /api/recipes/{id}/cover` — отримати зображення обкладинки (`image/jpeg` або `image/png`).
-- `GET /api/categories` — отримати категорії.
-
-Для геокодування необов'язкової адреси рецепта вкажіть `Geoapify__ApiKey` у змінних середовища; endpoint налаштовується через `Geoapify__BaseUrl`. Таймаут і позитивний/негативний кеш мають безпечні значення за замовчуванням.
-
-Некоректні DTO та параметри запиту повертають `400`. Помилки API повертаються як RFC Problem Details (`application/problem+json`), зокрема `404` для відсутнього ресурсу, `409` для конфлікту, `422` для порушення доменних правил і `500` для неочікуваних помилок. Відповідь містить `traceId`; помилки валідації можуть містити `errors`.
-
-Міграція користувачів призначає наявним рецептам системного автора `RecipeShare`; нові акаунти та рецепти зберігаються окремо. У production cookie передається лише через HTTPS.
-
-Для створення або оновлення схеми локальної SQLite-бази застосуйте міграції:
+### Тести та покриття
 
 ```powershell
-dotnet tool restore
-dotnet ef database update
-```
-
-## Тести та покриття
-
-Інтеграційні тести використовують Testcontainers із PostgreSQL і міграції EF Core. Для них потрібен запущений Docker; стан БД очищається перед кожним тестом. Додатковий file-backed SQLite workflow можна запускати без Docker.
-
-Команда нижче запускає unit та SQLite workflow тести й завершується помилкою, якщо line coverage нижче 80%:
-
-```powershell
+# Unit-тести та SQLite-інтеграційні тести з перевіркою порогу line coverage >= 80%
 dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj --filter "FullyQualifiedName~RecipeShare.Tests.Unit|FullyQualifiedName~ApiWorkflowTests|FullyQualifiedName~AuthEndpointsTests|FullyQualifiedName~AuthorizationEndpointsTests|FullyQualifiedName~SecurityAndOAuthTests" /p:CollectCoverage=true
+
+# Повний набір (включно з Testcontainers PostgreSQL: RecipeEndpointsTests, RecipeCoverTests; потрібен запущений Docker)
+dotnet test RecipeShare.Tests/RecipeShare.Tests.csproj /p:CollectCoverage=true
 ```
 
-## Оптимізація запитів та індекси (Практична робота 11)
+---
 
-### Підготовка набору даних для вимірювань (`PerformanceDataSeeder`)
+## Відповідність реалізації етапам проєкту (Етапи 1–7)
 
-Клас `PerformanceDataSeeder` (`Infrastructure/Persistence/PerformanceDataSeeder.cs`) призначений **лише для середовища `Development`** (у інших середовищах запуск із `PerformanceSeed:Enabled=true` завершується `InvalidOperationException`). Він створює 10 категорій із префіксом `"Performance data "` та 100 000 рецептів пакетами по 2 000 із `ChangeTracker.Clear()`, не викликає зовнішній сервіс геокодування Geoapify, вимикає журналювання SQL-команд під час заповнення та виконує `ANALYZE "Recipes";`.
+### Етап 1. Ініціалізація проєкту та проєктування моделі даних
 
-```powershell
-# Початкове заповнення (100 000 рецептів)
-dotnet run --project RecipeShare.csproj -- --PerformanceSeed:Enabled=true --PerformanceSeed:RecipeCount=100000 --PerformanceSeed:BatchSize=2000
+1. **Репозиторій, структура проєкту, форматування, `README.md`**
+   - Проєкт ведеться у Git (`.gitignore` виключає артефакти збірки, `*.db` та секрети); рішення організовано у `RecipeShare.slnx` (`RecipeShare.csproj` + `RecipeShare.Tests/RecipeShare.Tests.csproj`).
+   - Проєкт поділено за шарами відповідальностей: `Controllers/`, `Api/` (`Configuration/`, `Middleware/`, `Authorization/`, `BackgroundTasks/`), `Application/` (`DTOs/`, `Interfaces/`, `Options/`, `Services/`, `Validation/`, `Authorization/`), `Domain/Exceptions/`, `Infrastructure/` (`Persistence/`, `Authentication/`, `Geocoding/`, `Storage/`), `Models/`, `Data/`, `Migrations/`, `Options/`.
+   - Перевірка стилю й форматування коду виконується через `dotnet format RecipeShare.slnx --verify-no-changes`; у `RecipeShare.csproj` увімкнено `<Nullable>enable</Nullable>` та `<GenerateDocumentationFile>true</GenerateDocumentationFile>`.
 
-# Заміна раніше згенерованих тестових даних без видалення звичайних рецептів
-dotnet run --project RecipeShare.csproj -- --PerformanceSeed:Enabled=true --PerformanceSeed:RecipeCount=100000 --PerformanceSeed:BatchSize=2000 --PerformanceSeed:Reset=true
+2. **Локальний каркас і службовий endpoint перевірки стану**
+   - Вхідна точка [Program.cs](Program.cs) і конфігураційні розширення [ServiceCollectionExtensions.cs](Api/Configuration/ServiceCollectionExtensions.cs) та [WebApplicationExtensions.cs](Api/Configuration/WebApplicationExtensions.cs) забезпечують запуск API й вбудованого SPA (`wwwroot/index.html`, `wwwroot/app.js`, `wwwroot/styles.css`) «з нуля».
+   - Службовий endpoint `GET /api/health` (`Controllers/HealthController.cs`) повертає `200 OK` із `HealthDto("RecipeShare API is running", "1.0")`.
+
+3. **Доменна модель та ER-діаграма**
+   - Сутності в `Models/`: `Category`, `Recipe`, `User`, `UserFavoriteRecipe`, `UserRoleAssignment` (`UserRoles`), `RefreshToken` (`RefreshTokens`), `ExternalLogin` (`ExternalLogins`).
+
+```mermaid
+erDiagram
+    Categories ||--o{ Recipes : "CategoryId"
+    Users ||--o{ Recipes : "AuthorId (Restrict)"
+    Users ||--o{ UserFavoriteRecipes : "UserId (Cascade)"
+    Recipes ||--o{ UserFavoriteRecipes : "RecipeId (Cascade)"
+    Users ||--o{ UserRoles : "UserId (Cascade)"
+    Users ||--o{ RefreshTokens : "UserId (Cascade)"
+    Users ||--o{ ExternalLogins : "UserId (Cascade)"
+
+    Categories {
+        int Id PK
+        string Name
+    }
+    Users {
+        int Id PK
+        string Username
+        string NormalizedUsername UK
+        string Email
+        string NormalizedEmail UK
+        string DisplayName
+        string PasswordHash
+        datetimeoffset CreatedAt
+    }
+    Recipes {
+        int Id PK
+        string Title
+        string Description
+        string Ingredients
+        string Instructions
+        int CookingTimeInMinutes
+        int CategoryId FK
+        int AuthorId FK
+        string CoverImagePath
+        string Location
+        double Latitude
+        double Longitude
+    }
+    UserFavoriteRecipes {
+        int UserId PK,FK
+        int RecipeId PK,FK
+    }
+    UserRoles {
+        int UserId PK,FK
+        string Role PK
+    }
+    RefreshTokens {
+        guid Id PK
+        string TokenHash UK
+        int UserId FK
+        datetimeoffset ExpiresAt
+        bool IsRevoked
+        datetimeoffset CreatedAt
+    }
+    ExternalLogins {
+        int Id PK
+        string Provider
+        string ProviderUserId
+        int UserId FK
+        datetimeoffset CreatedAt
+    }
 ```
 
-### Форми запитів та складені індекси
+4. **Підключення БД, моделі даних і міграції**
+   - Контекст `AppDbContext` (`Data/AppDbContext.cs`) та конфігурації `IEntityTypeConfiguration<T>` (`Data/Configurations/`) підключають SQLite (`Microsoft.EntityFrameworkCore.Sqlite`) для локальної роботи та `Npgsql` у Testcontainers-тестах.
+   - Послідовні міграції в `Migrations/`:
+     - `AddRecipeRegistrations`, `EnforceUniqueRecipeRegistrationEmail`, `AddRecipeCoverImage`, `AddUsersAuthorsAndFavorites`, `AddRecipeCoordinates`, `AddRecipeQueryIndexes`, `AddUserRolesAndDisplayName`, `AddRefreshTokens`, `AddExternalLogins`.
 
-Для `GET /api/recipes` найважливішими є вибірки з фільтрацією за `CategoryId` або без неї та сортуванням за `Title` чи `CookingTimeInMinutes` зі стабільним tie-breaker `Id` і пагінацією (`LIMIT`/`OFFSET`). Міграція `AddRecipeQueryIndexes` (`Data/Configurations/RecipeConfiguration.cs`) замінює одиничний convention-індекс `IX_Recipes_CategoryId` на складені B-tree індекси:
+5. **Репозиторний і сервісний шари**
+   - Контракти доступу до даних визначено в `Application/Interfaces/` (`IRecipeRepository`, `IUserRepository`, `IRefreshTokenRepository`), реалізації — в `Infrastructure/Persistence/Repositories/` (`RecipeRepository`, `UserRepository`, `RefreshTokenRepository`).
+   - Бізнес-логіку зосереджено в `Application/Services/` (`RecipeService`, `UserService`, `AuthService`, `UserRoleService`, `ExternalAuthService`), а контролери (`Controllers/`) відповідають лише за HTTP-маршрутизацію, DTO та авторизацію.
 
-- `IX_Recipes_CategoryId_Title_Id` (`"CategoryId", "Title", "Id"`) — обслуговує `WHERE "CategoryId" = ? ORDER BY "Title", "Id" LIMIT ...` та покриває перевірку `CategoryId` за правилом лівого префікса;
-- `IX_Recipes_CategoryId_CookingTimeInMinutes_Id` (`"CategoryId", "CookingTimeInMinutes", "Id"`) — обслуговує `WHERE "CategoryId" = ? ORDER BY "CookingTimeInMinutes", "Id" LIMIT ...`;
-- `IX_Recipes_Title_Id` (`"Title", "Id"`) — обслуговує загальний каталог `ORDER BY "Title", "Id" LIMIT ...`;
-- `IX_Recipes_CookingTimeInMinutes_Id` (`"CookingTimeInMinutes", "Id"`) — обслуговує загальний каталог `ORDER BY "CookingTimeInMinutes", "Id" LIMIT ...`.
+---
 
-### Чотири механізми оптимізації в `RecipeRepository`
+### Етап 2. Операції CRUD, зв’язки між сутностями та обробка помилок
 
-1. **Складені індекси** — прибирають повне сканування (`SCAN Recipes` / `Seq Scan`) та окреме сортування (`USE TEMP B-TREE FOR ORDER BY` / `Sort`) у цільових запитах списку.
-2. **Проєкція через `Select` після `Skip`/`Take`** — `GetPagedAsync` спочатку обмежує сторінку, а вже потім приєднує `Categories`, `Users` (`INNER JOIN` для обов’язкових FK) та обчислює `FavoriteCount` / `IsFavorite` на стороні БД без `Include(...)`.
-3. **`AsNoTracking()`** — вимикає відстеження змін EF Core для всіх запитів читання (`GetCategoriesAsync`, `GetPagedAsync`, `GetByIdAsync`, `GetCoverImagePathAsync`, методів `UserRepository`).
-4. **Обмеження сторінки** — `RecipeQueryParameters.PageSize` обмежено `[Range(1, 100)]` (`pageSize=101` повертає `400 Bad Request`).
+1. **Операції CRUD**
+   - Для рецептів (`Controllers/RecipesController.cs`, `/api/recipes`):
+     - `GET /api/recipes`, `GET /api/recipes/{id}`, `GET /api/recipes/mine`, `GET /api/recipes/favorites`;
+     - `POST /api/recipes` (`201 Created` з `Location`);
+     - `PUT /api/recipes/{id}` (`200 OK`);
+     - `DELETE /api/recipes/{id}` (`204 No Content`, потребує `RecipesDeleteAny`).
+   - Додаткові ресурси в системі:
+     - категорії: `GET /api/categories` (`Controllers/CategoriesController.cs`);
+     - обране користувача: `POST` / `DELETE /api/recipes/{id}/favorite`;
+     - обкладинки рецептів: `POST` / `GET /api/recipes/{id}/cover`;
+     - ролі користувачів: `PUT` / `DELETE /users/{userId}/roles/{role}` (`Controllers/UserRolesController.cs`);
+     - облікові записи та сесії: `/api/registrations/*` та `/auth/*`.
 
-### Перевірка плану виконання (SQLite / PostgreSQL)
+2. **Зв’язки між сутностями (1:N та M:N) і повернення вкладених/агрегованих даних**
+   - `Category` 1 → N `Recipe`, `User` 1 → N `Recipe` (`DeleteBehavior.Restrict`), `User` ↔ `Recipe` M:N через `UserFavoriteRecipes`, `User` 1 → N `UserRoles`, `RefreshTokens`, `ExternalLogins`.
+   - Відповіді `RecipeDto` та `RecipeDetailDto` повертають пов’язані `CategoryName`, `AuthorUsername`, а також агреговані `FavoriteCount` та `IsFavorite`.
 
-Для локальної SQLite-бази фактичний план перевіряється через `EXPLAIN QUERY PLAN`, а для PostgreSQL — через `EXPLAIN (ANALYZE, BUFFERS)`:
+3. **Усунення проблеми N+1**
+   - `RecipeRepository` (`GetPagedAsync`, `GetByIdAsync`, `GetCategoriesAsync`) використовує `AsNoTracking()` та проєкцію `.Select(...)` на стороні БД без `Include(...)` і без ледачого завантаження: дані категорії, автора, кількість обраних і прапорець `IsFavorite` формуються одним SQL-запитом, причому в `GetPagedAsync` `Select` виконується вже після `Skip`/`Take`.
 
-```sql
-EXPLAIN QUERY PLAN
-SELECT "Id", "Title", "CookingTimeInMinutes", "CategoryId"
-FROM "Recipes"
-WHERE "CategoryId" = 1
-ORDER BY "Title", "Id"
-LIMIT 20 OFFSET 0;
-```
+4. **Пагінація, фільтрація та сортування**
+   - `RecipeQueryParameters` (`GET /api/recipes`, `/api/recipes/mine`, `/api/recipes/favorites`) підтримує:
+     - `Page` (>= 1) та `PageSize` (`[Range(1, 100)]`), відповідь у `PagedResult<RecipeDto>` (`Items`, `Page`, `PageSize`, `TotalCount`);
+     - `Search` (пошук за `Title` і `Description`) та `CategoryId`;
+     - `SortBy` (`title`, `categoryName`, `cookingTimeInMinutes`) і `Order` (`asc`, `desc`) зі стабільним tie-breaker `ThenBy(recipe => recipe.Id)`.
 
-На вимірюванні 100 000 записів у локальному SQLite (конкретний час залежить від машини, диска й кешу):
+5. **Валідація вхідних даних та RFC 7807 `ProblemDetails`**
+   - Атрибути `DataAnnotations` і власні валідатори (`NotWhiteSpaceAttribute`, `PasswordAttribute`, `Range`, `MaxLength`) на DTO (`CreateRecipeRequest`, `UpdateRecipeRequest`, `RecipeQueryParameters`, `RegisterRequest`, `RegisterUserRequest` тощо).
+   - `ExceptionHandlingMiddleware` (`Api/Middleware/ExceptionHandlingMiddleware.cs`) разом із `ProblemDetailsWriter` і `UseStatusCodePages()` / fallback `/api/{**path}` повертає уніфікований `application/problem+json` з `status`, `title`, `detail`, `instance`, `traceId` і (для `ValidationException`) `errors`: `400`, `401`, `403`, `404`, `409`, `413`, `422`, `500`.
 
-- `WHERE "CategoryId" = 1 ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SEARCH ... USING INDEX IX_Recipes_CategoryId` + `USE TEMP B-TREE FOR ORDER BY` (~19.72 мс); після — `SEARCH ... USING INDEX IX_Recipes_CategoryId_Title_Id` без тимчасового сортування (~0.04 мс).
-- `ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SCAN Recipes` + `USE TEMP B-TREE FOR ORDER BY` (~24.83 мс); після — `SCAN Recipes USING INDEX IX_Recipes_Title_Id` (~0.02 мс).
+---
 
-> Примітка: пошук підрядка `?search=...` (`Contains` / `LIKE '%...%'`) не прискорюється звичайним B-tree, а `OFFSET` на далеких сторінках та `COUNT(*)` без фільтрів залишаються природними обмеженнями offset-пагінації без зміни HTTP-контракту.
+### Етап 3. Документування, тестування та робота з файлами
 
-## Архітектура запуску та рефакторинг (Практична робота 12)
+1. **OpenAPI та Swagger UI**
+   - `ApiDocumentationExtensions` (`Api/Configuration/ApiDocumentationExtensions.cs`) реєструє `SwaggerDoc("v1", ...)` (`RecipeShare API`), схему безпеки `Bearer` і `BearerSecurityOperationFilter`, який автоматично додає вимогу `Bearer` лише до захищених операцій (`[Authorize]` без `[AllowAnonymous]`).
+   - У `Development` інтерактивний Swagger UI відкривається за `/swagger` (`/swagger/v1/swagger.json`).
 
-Код запуску та повторювані фрагменти впорядковано без зміни HTTP-контракту, статусів, порядку перевірок чи послідовності middleware:
+2. **Описи endpoints у специфікації**
+   - У `RecipeShare.csproj` увімкнено генерацію XML-документації, яку `IncludeXmlComments(..., includeControllerXmlComments: true)` підключає до OpenAPI; контролери й DTO супроводжуються XML-коментарями (`/// <summary>`, `/// <param>`, `/// <response code="...">`) та атрибутами `[ProducesResponseType]`.
 
-- **Декомпозиція `Program.cs`** (`Api/Configuration/`):
-  - `ApiDocumentationExtensions.AddRecipeShareDocumentation` — налаштування OpenAPI/Swagger і підключення XML-коментарів;
-  - `ServiceCollectionExtensions.AddRecipeShareServices` — групування реєстрацій (контролери, cookie-аутентифікація, валідація опцій, геокодування, `AppDbContext` із відкладеним читанням рядка підключення через `serviceProvider`, прикладні сервіси);
-  - `WebApplicationExtensions.SeedPerformanceDataIfRequestedAsync` і `UseRecipeSharePipeline` — режим заповнення в `Development` і точний порядок middleware (`ExceptionHandlingMiddleware` → `StatusCodePages` → `DefaultFiles` → `StaticFiles` → `Authentication` → Swagger у `Development` → `Authorization` → `MapControllers` → `MapFallback`).
-- **Винесення повторюваних дій (DRY / Extract Method)**:
-  - `RecipeService`: спільний приватний метод `ValidateAndGeocodeAsync` для `CreateRecipeAsync` та `UpdateRecipeAsync`, а також `RollbackUploadedCoverAsync` у `UploadCoverImageAsync` зі збереженням порядку «перевірка файлу → запис на диск → оновлення БД → відкат у разі помилки».
-  - `RecipeRepository`: приватні методи `FindCategoryAsync`, `GetAuthorUsernameAsync`, `ApplyRecipeDetails` та `ToRecipeDto` для усунення дублювання між `AddRecipeAsync` і `UpdateRecipeAsync`.
-  - `CoverImageUploadValidator`: іменовані константи `BytesPerMegabyte` і `JpegSignature` замість «магічних чисел».
+3. **Інтеграційні тести з окремою тестовою БД («запит → відповідь → стан БД»)**
+   - **Testcontainers PostgreSQL** (`RecipeShareWebApplicationFactory`, `RecipeEndpointsTests`, `RecipeCoverTests`): підіймає ізольований контейнер `postgres:16-alpine`, застосовує міграції EF Core й очищує таблиці перед кожним тестом.
+   - **File-backed SQLite** (`SqliteApiTestFactory`, `ApiWorkflowTests`, `AuthEndpointsTests`, `AuthorizationEndpointsTests`, `SecurityAndOAuthTests`): перевіряє наскрізні HTTP-сценарії, міграції, авторизацію та стан БД без зовнішньої залежності від Docker.
+   - Поточний прогін unit + SQLite integration-тестів: 111 тестів (`Line` coverage ~93.75% при мінімальному порозі 80% у `RecipeShare.Tests.csproj`).
 
-## Облікові записи, ролі та перевірка пароля через bcrypt
+4. **Завантаження та видача файлів**
+   - `POST /api/recipes/{id:int}/cover` приймає `multipart/form-data` (`IFormFile file`), перевіряє право власності (`RecipesCoverOwn` / `RecipesCoverAny`) **до** запису на диск, валідує файл через `CoverImageUploadValidator` (непорожній, `<= FileStorage:MaxFileSizeMb` = 5 МБ, розширення `.jpg`/`.jpeg`/`.png`, відповідний MIME-тип і перевірка магічних байтів заголовка файлу) та `FormOptions.MultipartBodyLengthLimit`.
+   - `LocalCoverImageStorage` (`Infrastructure/Storage/LocalCoverImageStorage.cs`) зберігає файл під випадковим GUID-іменем у `FileStorage:UploadPath` із захистом від path traversal (`GetContainedPath`) і відкатом при помилці оновлення БД (`RollbackUploadedCoverAsync`).
+   - `GET /api/recipes/{id:int}/cover` повертає файл з коректним `Content-Type` (`image/jpeg` або `image/png`) або `404`.
 
-Окрім існуючих маршрутів сесійної автентифікації `/api/registrations`, у проєкті реалізовано облікові записи з ролями та `BCrypt.Net-Next` (`4.2.0`, `workFactor: 12`):
+---
 
-- **Модель та міграція** (`AddUserRolesAndDisplayName`):
-  - `UserRole` (`Member`, `Author`, `Admin`) та таблиця `UserRoles(UserId, Role)` зі складеним первинним ключем та зовнішнім ключем на `Users`;
-  - у `User` додано `CreatedAt` та необов’язкове поле `DisplayName` (обрізається по краях, до 80 символів; якщо не задано, API повертає `Username`).
-- **Валідація та безпека паролів**:
-  - `PasswordAttribute` вимагає довжину 8–72 символи лише з латинських літер `A–Z`, `a–z` та цифр `0–9` (щонайменше по одному символу кожного виду);
-  - пароль хешується через `BCrypt.Net.BCrypt.HashPassword(..., workFactor: 12)` і ніколи не повертається у відповідях (`AuthUserDto`);
-  - для невідомого email у `AuthService.LoginAsync` виконується перевірка проти фіктивного `DummyPasswordHash`, після чого повертається однаковий `401 Unauthorized` (`InvalidCredentialsException` з `Invalid email or password.`);
-  - унікальні індекси `IX_Users_NormalizedEmail` та `IX_Users_NormalizedUsername` гарантують захист від конкурентної реєстрації (`409 Conflict`).
-- **Маршрути `AuthController`**:
-  - `POST /auth/register` — створює обліковий запис із початковою роллю `Member` (ігнорує спроби передати ролі в тілі запиту) і повертає `201 Created` з `AuthUserDto` (токен не видається);
-  - `POST /auth/login` — перевіряє email і пароль та повертає `200 OK` із `TokenResponse` (`AccessToken`, `RefreshToken`, `ExpiresIn: 900`) і заголовками `Cache-Control: no-store` / `Pragma: no-cache`, або `401 Unauthorized`;
-  - `POST /auth/refresh` — приймає одноразовий `RefreshToken`, обчислює SHA-256 хеш, перевіряє `IsRevoked` і `ExpiresAt`, читає актуальні ролі з БД, виконує ротацію (відкликання старого й збереження нового токена в одному `SaveChangesAsync` із `IsConcurrencyToken()` на `IsRevoked`) та повертає нову пару `TokenResponse`;
-  - `POST /auth/logout` (`[Authorize]`) — ідемпотентно відкликає переданий `RefreshToken` лише для поточного користувача через `ExecuteUpdateAsync` і повертає `204 No Content` (уже виданий JWT залишається чинним до завершення свого строку);
-  - `GET /auth/me` (`[Authorize]`) — читає `sub`, `email` та `role` із перевіреного Bearer-токена (`CurrentUserDto`) без звернення до БД; без чинного токена повертає `401 Unauthorized` із заголовком `WWW-Authenticate: Bearer`.
+### Етап 4. Фонове опрацювання задач, зовнішні інтеграції та оптимізація
 
-## Аутентифікація за допомогою JWT (Практична робота 15)
+1. **Конфігурація та секрети поза кодом (12-factor)**
+   - Нечутливі параметри розділено за середовищами (`appsettings.json`, `appsettings.Development.json`, `appsettings.Staging.json`, `appsettings.Production.json`); рядок підключення `ConnectionStrings:DefaultConnection`, `Geoapify:ApiKey`, `Jwt:Secret`, `Jwt:PreviousSecrets` та `OAuth:Providers:*:ClientSecret` передаються виключно через `user-secrets` або змінні оточення.
+   - Усі опції (`FileStorageOptions`, `DatabaseOptions`, `GeocodingOptions`, `JwtOptions`, `OAuthOptions`, `RequestLimitsOptions`, `CorsOptions`) перевіряються на старті через `.Validate(...).ValidateOnStart()`.
 
-- **Видача токена** (`JwtTokenService` / `IJwtTokenService`):
-  - Підписує JWT алгоритмом `HS256` за секретом із `Jwt:Secret` (мінімум 32 UTF-8 байти, задається поза репозиторієм через `user-secrets` або `Jwt__Secret`), встановлює `iss` (`Jwt:Issuer`), `sub`, `email`, `jti`, `iat`, `nbf`, `exp` (`Jwt:ExpiryMinutes`, за замовчуванням `15` хвилин, без `aud`) та окремий claim `"role"` на кожну роль користувача.
-- **Перевірка токена** (`AuthenticationExtensions`):
-  - `MapInboundClaims = false`, `NameClaimType = "sub"`, `RoleClaimType = "role"`, `ClockSkew = TimeSpan.Zero`, дозволено лише `HS256`, обов’язкова перевірка `iss`, `nbf`, `exp` і підпису.
-  - Суміщено `JwtBearer` (для заголовків `Authorization: Bearer <token>` і викликів без токена з `WWW-Authenticate: Bearer`) та існуючу cookie-сесію браузерного інтерфейсу `/api/registrations/*`.
-- **Документація Swagger**:
-  - `BearerSecurityOperationFilter` позначає схемою `Bearer` захищені операції (`[Authorize]` без `[AllowAnonymous]`), залишаючи публічне читання рецептів, `/auth/register` та `/auth/login` відкритими.
+2. **Фонове опрацювання задач у межах застосунку (без брокера)**
+   - При реєстрації через `POST /api/registrations` (`UserService`) запис у БД і встановлення сесії не чекають завершення відправки підтвердження: задача ставиться в `Channel`-чергу `BackgroundTaskQueue` (`IBackgroundTaskQueue`), а клієнт одразу отримує `201 Created` з `JobId`.
+   - `BackgroundTaskWorker` (`BackgroundService` в `Api/BackgroundTasks/BackgroundTaskWorker.cs`) виконує задачі у фоні, оновлюючи статус в `InMemoryJobStatusStore` (`Pending` → `Processing` → `Done` / `Failed` / `Cancelled`).
+   - Стан задачі опитується через `GET /jobs/{id:guid}` (`JobsController`).
 
-## Дозволи та перевірка власника ресурсу (Практична робота 17)
+3. **Зовнішній REST-сервіс із тайм-аутом, обробкою збоїв і кешуванням**
+   - `GeoapifyGeocodingService` (`Infrastructure/Geocoding/GeoapifyGeocodingService.cs`) викликає Geoapify через типізований `HttpClient` із налаштованим тайм-аутом (`Geoapify:TimeoutSeconds`), обробляє `HttpRequestException` та `TaskCanceledException` (`TimeoutException`), перевіряє валідність координат.
+   - Результати (включно з негативним кешем при відсутності координат) зберігаються в `IMemoryCache` з обмеженням розміру (`Geoapify:CacheSize`) та різним TTL (`CacheDurationMinutes` / `NegativeCacheDurationMinutes`).
 
-- **Каталог дозволів (`Authority` та `RoleAuthorities`)**:
-  - `Models/Authority.cs` визначає перелік гранулярних дозволів: `FavoritesManageOwn`, `RecipesReadOwn`, `RecipesCreate`, `RecipesUpdateOwn`, `RecipesCoverOwn`, `RecipesUpdateAny`, `RecipesCoverAny`, `RecipesDeleteAny`, `UsersRolesManage`.
-  - `RoleAuthorities.ForRole(UserRole)` відображає ролі у набори дозволів (`Member` → `FavoritesManageOwn`, `RecipesReadOwn`; `Author` → `RecipesCreate`, `RecipesUpdateOwn`, `RecipesCoverOwn`; `Admin` → усі 9 дозволів) із fail-closed гілкою `_ => []`.
-  - Під час випуску JWT (`JwtTokenService`) та cookie-сесії (`RegistrationsController`) кожен дозвіл додається як окремий claim `"authority"` (без дублікатів). `GET /auth/me` повертає `Authorities` у `CurrentUserDto`.
-- **Політики та перевірка власника (`CurrentActor`, `ForbiddenException`)**:
-  - `AuthenticationExtensions` реєструє політику для кожного `Authority`, а також складені політики `"RecipesUpdate"` (`RecipesUpdateOwn` або `RecipesUpdateAny`) і `"RecipesCover"` (`RecipesCoverOwn` або `RecipesCoverAny`).
-  - `CurrentActor` (`UserId` + `Authorities`) та `User.ToActor()` передаються в `RecipeService` і `UserRoleService`; `Require(...)` та `RequireOwnerOrAny(...)` викидають `ForbiddenException` (`403 Forbidden` через `ExceptionHandlingMiddleware`) **до** звернень до Geoapify, запису файлів обкладинок або змін у БД.
-  - Додано `DELETE /api/recipes/{id}` із політикою `RecipesDeleteAny` (`Admin`), що видаляє рецепт і файл обкладинки.
-- **Керування роллю `Author` та видача `Admin`**:
-  - `PUT /users/{userId}/roles/{role}` та `DELETE /users/{userId}/roles/{role}` (`UserRolesController`, політика `UsersRolesManage`) ідемпотентно призначають або відкликають лише роль `Author` (`400 Bad Request` для інших ролей, `404 Not Found` для неіснуючого користувача, `204 No Content`).
-  - Для первинного призначення ролі `Admin` передбачено CLI-режим:
-    ```powershell
-    dotnet run --project RecipeShare.csproj -- --GrantAdmin admin@example.com
-    ```
+4. **Оптимізація запитів до БД (план виконання та індекси)**
+   - Клас `PerformanceDataSeeder` (`Infrastructure/Persistence/PerformanceDataSeeder.cs`, лише в `Development`) заповнює БД 100 000 тестовими рецептами пакетами по 2 000 без викликів Geoapify та виконує `ANALYZE "Recipes";`:
+     ```powershell
+     dotnet run --project RecipeShare.csproj -- --PerformanceSeed:Enabled=true --PerformanceSeed:RecipeCount=100000 --PerformanceSeed:BatchSize=2000
+     ```
+   - Міграція `AddRecipeQueryIndexes` (`Data/Configurations/RecipeConfiguration.cs`) додала складені B-tree індекси `IX_Recipes_CategoryId_Title_Id`, `IX_Recipes_CategoryId_CookingTimeInMinutes_Id`, `IX_Recipes_Title_Id`, `IX_Recipes_CookingTimeInMinutes_Id`.
+   - Вимірювання в локальному SQLite (`EXPLAIN QUERY PLAN` на 100 000 записах):
+     - `WHERE "CategoryId" = 1 ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SEARCH ... USING INDEX IX_Recipes_CategoryId` + `USE TEMP B-TREE FOR ORDER BY` (~19.72 мс); після — `SEARCH ... USING INDEX IX_Recipes_CategoryId_Title_Id` без тимчасового сортування (~0.04 мс).
+     - `ORDER BY "Title", "Id" LIMIT 20`: до індексу — `SCAN Recipes` + `USE TEMP B-TREE FOR ORDER BY` (~24.83 мс); після — `SCAN Recipes USING INDEX IX_Recipes_Title_Id` (~0.02 мс).
+     - Додатково в `RecipeRepository` застосовано проєкцію `Select` після `Skip`/`Take`, `AsNoTracking()` та обмеження `PageSize` до 100.
 
-## Захист від типових атак, CORS, CSRF та HTTPS 
+---
 
-- **CORS (`Options/CorsOptions.cs`)**:
-  - Налаштовується через секцію `Cors:AllowedOrigins` (масив явних HTTP/HTTPS origin-адрес; wildcard `*` заборонений валідацією опцій). За замовчуванням список порожній (fail-closed для сторонніх доменів), оскільки вбудований інтерфейс із `wwwroot` працює за схемою same-origin. За заданих `AllowedOrigins` дозволяються методи `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS` і заголовки `Authorization`, `Content-Type`, `X-XSRF-TOKEN`.
-- **Захист від CSRF (`CsrfProtectionMiddleware` і `SecurityController`)**:
-  - **Для Bearer JWT API (`/auth/*`, `/api/recipes/*`, `/users/*`)** CSRF не застосовується, адже токен передається явно в заголовку `Authorization: Bearer`, а не надсилається браузером автоматично.
-  - **Для cookie-сесій (`RecipeShare.Auth` у `/api/registrations/*` та SPA)**: діють `HttpOnly`, `SameSite=Strict`, `SecurePolicy = Always` поза `Development`, а також `CsrfProtectionMiddleware`, який на небезпечних методах блокує `Sec-Fetch-Site: cross-site` або недовірений `Origin`/`Referer` (`403 ProblemDetails`) і перевіряє anti-forgery токен (`GET /api/security/csrf` → заголовок `X-XSRF-TOKEN` + cookie `RecipeShare.Antiforgery`), інтегрований у `wwwroot/app.js`.
-- **HTTPS, HSTS та заголовки безпеки (`SecurityHeadersMiddleware`)**:
-  - Поза `Development`/`Testing` увімкнено `UseHsts()` (`MaxAge = 365 днів`, `IncludeSubDomains = true`) та `UseHttpsRedirection()`.
-  - Усі відповіді отримують заголовки `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Permitted-Cross-Domain-Policies: none`, `Permissions-Policy: geolocation=(), camera=(), microphone=()` і політику `Content-Security-Policy` (строга `default-src 'none'; frame-ancestors 'none'` для API та обмежена CSP для `wwwroot` і Swagger у `Development`).
+### Етап 5. Автентифікація на основі веб-токенів (JWT)
 
-## Зовнішня автентифікація (OAuth 2.0), керування секретами та валідація 
-- **OAuth 2.0 Authorization Code Flow з PKCE (`ExternalAuthController`, `ExternalAuthService`, `OAuthProviderClient`)**:
-  - `GET /auth/external/{provider}/login` генерує одноразовий `state` і пару PKCE (`code_verifier` / `code_challenge` за `S256`), зберігає очікуваний стан у `IMemoryCache` на 5 хвилин і перенаправляє користувача (`302 Found`) на `AuthorizationEndpoint` провайдера (наприклад, `GitHub` або `Google`).
-  - `GET /auth/external/{provider}/callback` перевіряє й негайно видаляє одноразовий `state`, обмінює `code` через `TokenEndpoint` із `client_secret` та `code_verifier`, запитує профіль (`UserInfoEndpoint` та опціонально `EmailsEndpoint`), вимагає підтверджений email, прив’язує або створює `User` у таблиці `ExternalLogins` (міграція `AddExternalLogins`) з роллю `Member` і непридатним для парольного входу маркером, та видає пару `TokenResponse` (`AccessToken` + `RefreshToken`).
-  - Приклад конфігурації провайдера поза кодом (`user-secrets` / змінні оточення):
-    - `OAuth__Providers__GitHub__Enabled=true`
-    - `OAuth__Providers__GitHub__ClientId=...`
-    - `OAuth__Providers__GitHub__ClientSecret=...`
-    - `OAuth__Providers__GitHub__AuthorizationEndpoint=https://github.com/login/oauth/authorize`
-    - `OAuth__Providers__GitHub__TokenEndpoint=https://github.com/login/oauth/access_token`
-    - `OAuth__Providers__GitHub__UserInfoEndpoint=https://api.github.com/user`
-    - `OAuth__Providers__GitHub__EmailsEndpoint=https://api.github.com/user/emails`
-    - `OAuth__Providers__GitHub__Scopes__0=read:user`, `OAuth__Providers__GitHub__Scopes__1=user:email`
-- **Зберігання та ротація секретів**:
-  - Усі секрети (`ConnectionStrings:DefaultConnection`, `Geoapify:ApiKey`, `Jwt:Secret`, `Jwt:PreviousSecrets`, `OAuth:Providers:*:ClientSecret`) зберігаються виключно у `user-secrets` або змінних оточення (`ValidateOnStart()`).
-  - **Безперервна ротація ключа JWT (`Jwt:PreviousSecrets`)**: `JwtTokenService` підписує нові токени активним `Jwt:Secret` (із `kid`), а `JwtBearer` приймає як поточний ключ, так і ключі з `Jwt:PreviousSecrets` протягом вікна життя access-токена (`Jwt:ExpiryMinutes`, 15 хв), після чого старий секрет безпечно видаляється без переривання сесій.
-- **Обмеження запитів, масове призначення та безпечна обробка помилок**:
-  - `RequestBodySizeMiddleware` та `RequestLimitsOptions:MaxJsonBodyBytes` (за замовчуванням 1 МБ) обмежують розмір JSON/non-multipart тіл запиту (`413 Payload Too Large`), тоді як завантаження обкладинок обмежене `FileStorage:MaxFileSizeMb` (5 МБ).
-  - Вхідні моделі представлені закритими DTO без прив’язки до EF-сутностей або привілейованих полів (`Roles`, `AuthorId`, `Id` не приймаються з тіла запиту).
-  - `ExceptionHandlingMiddleware` приховує внутрішні деталі та stack trace у відповідях (`500` повертає лише узагальнений RFC 7807 `ProblemDetails` із `traceId`), а `JwtBearerOptions.IncludeErrorDetails = false`.
-- **Чек-лист захищеності**:
-  - Секрети винесено з вихідного коду та проходять `ValidateOnStart()`; підтримується ротація `Jwt:Secret` через `Jwt:PreviousSecrets`.
-  - Вхідні DTO валідуються (`NotWhiteSpace`, `Password`, `Range`, `MaxLength`) і захищені від mass assignment.
-  - Обмежено розмір запитів (`MaxJsonBodyBytes`) і завантажуваних файлів (`MaxFileSizeMb` + перевірка сигнатур PNG/JPEG).
-  - Налаштовано CORS (без wildcard), HTTPS/HSTS, security headers (зокрема CSP) і CSRF-захист для cookie-сесій.
-  - Працює RBAC + `Authority` + перевірка власника ресурсу (`401`/`403`) та OAuth 2.0 + PKCE + одноразовий `state`.
+1. **Реєстрація, вхід та хешування паролів**
+   - `POST /auth/register` (`AuthController` + `AuthService`): створює `User` із роллю за замовчуванням `Member` (спроби передати ролі у запиті ігноруються; дублікати по email/username відхиляються як `409 Conflict` за унікальними індексами `IX_Users_NormalizedEmail`, `IX_Users_NormalizedUsername`).
+   - Паролі перевіряються `PasswordAttribute` (8–72 символи ASCII `A-Z`, `a-z`, `0-9`) і хешуються через `BCrypt.Net.BCrypt.HashPassword(..., workFactor: 12)`.
+   - `POST /auth/login`: для неіснуючого email виконує фіктивну перевірку `DummyPasswordHash`, щоб запобігти time-based enumeration акаунтів, повертаючи однаковий `401 Unauthorized` (`Invalid email or password.`).
 
+2. **Видача та middleware-перевірка JWT**
+   - `JwtTokenService` підписує access-токен алгоритмом `HS256` (`Jwt:ExpiryMinutes`, за замовчуванням `15` хвилин), додаючи `sub`, `email`, `jti`, `iat`, `nbf`, `exp`, `iss` (`Jwt:Issuer`) та claims `"role"` і `"authority"`.
+   - `AuthenticationExtensions` налаштовує `JwtBearer` (`MapInboundClaims = false`, `ClockSkew = TimeSpan.Zero`, `ValidAlgorithms = [HS256]`, `IncludeErrorDetails = false`) та поєднує його через `PolicyScheme` (`BearerOrCookie`) із cookie-схемою для SPA `/api/registrations/*`.
+   - `GET /auth/me` (`[Authorize]`) повертає `CurrentUserDto` (`Id`, `Email`, `Roles`, `Authorities`) із claims перевіреного токена без звернення до БД; без валідного токена повертається `401 Unauthorized` із `WWW-Authenticate: Bearer`.
+
+3. **Пара токенів (access / refresh), ротація та вихід**
+   - Таблиця `RefreshTokens` (міграція `AddRefreshTokens`): зберігається не сирий токен, а його SHA-256 хеш (`TokenHash`, 64 hex-символи) зі строком дії 30 днів; на полі `IsRevoked` встановлено `IsConcurrencyToken()`.
+   - `POST /auth/refresh`: перевіряє `TokenHash`, `!IsRevoked`, `ExpiresAt > now`, зчитує актуальні ролі користувача з БД, відкликає старий токен і видає нову пару `TokenResponse` (`AccessToken` + новий `RefreshToken`) в одному `SaveChangesAsync`.
+   - `POST /auth/logout` (`[Authorize]`): ідемпотентно відкликає переданий refresh-токен лише для поточного користувача через `ExecuteUpdateAsync` і повертає `204 No Content`. Відповіді `/auth/login`, `/auth/refresh`, `/auth/external/{provider}/callback` містять заголовки `Cache-Control: no-store` та `Pragma: no-cache`.
+
+---
+
+### Етап 6. Авторизація та захист від типових атак
+
+1. **RBAC, гранулярні дозволи, перевірка власника ресурсу та 401 vs 403**
+   - Каталог дозволів (`Models/Authority.cs`) і відображення `RoleAuthorities.ForRole(UserRole)` (`Member` → `FavoritesManageOwn`, `RecipesReadOwn`; `Author` → `RecipesCreate`, `RecipesUpdateOwn`, `RecipesCoverOwn`; `Admin` → усі 9 дозволів, включно з `RecipesUpdateAny`, `RecipesCoverAny`, `RecipesDeleteAny`, `UsersRolesManage`) із fail-closed гілкою `_ => []`.
+   - У `AuthenticationExtensions` зареєстровано політики для кожного `Authority`, а також складені політики `"RecipesUpdate"` (`RecipesUpdateOwn` або `RecipesUpdateAny`) і `"RecipesCover"` (`RecipesCoverOwn` або `RecipesCoverAny`).
+   - `CurrentActor` і `User.ToActor()` передаються в `RecipeService` і `UserRoleService`. `RequireOwnerOrAny(...)` перевіряє власника (`Recipe.AuthorId`) і в разі нестачі прав викидає `ForbiddenException` (`403 Forbidden`) **до** виклику Geoapify, збереження обкладинки на диск або оновлення БД; при відсутності ресурсу повертається `404 Not Found`, при відсутності/невалідності токена — `401 Unauthorized`.
+   - `UserRolesController` (`PUT` / `DELETE /users/{userId}/roles/{role}`, політика `UsersRolesManage`) ідемпотентно керує лише роллю `Author` (`400 Bad Request` для інших ролей). Для видачі початкової ролі `Admin` використовується CLI-режим:
+     ```powershell
+     dotnet run --project RecipeShare.csproj -- --GrantAdmin admin@example.com
+     ```
+
+2. **Захист від CSRF та обґрунтування**
+   - **Для Bearer JWT (`/auth/*`, `/api/recipes/*`, `/users/*`)** CSRF не застосовується, оскільки access-токен передається явно у заголовку `Authorization: Bearer` і не підставляється браузером автоматично.
+   - **Для cookie-сесій (`RecipeShare.Auth` у `/api/registrations/*` та SPA)**: встановлено `HttpOnly = true`, `SameSite = SameSiteMode.Strict`, `CookieSecurePolicy.Always` поза `Development`; додатково працює `CsrfProtectionMiddleware` (`Api/Middleware/CsrfProtectionMiddleware.cs`), який для небезпечних методів без `Bearer` блокує `Sec-Fetch-Site: cross-site` та недовірені `Origin`/`Referer` (`403 ProblemDetails`) і валідує anti-forgery пару з `GET /api/security/csrf` (`Controllers/SecurityController.cs`: cookie `RecipeShare.Antiforgery` + `XSRF-TOKEN` та заголовок `X-XSRF-TOKEN`, підтриманий у `wwwroot/app.js`).
+
+3. **CORS, HTTPS/HSTS та заголовки безпеки**
+   - **CORS** (`Options/CorsOptions.cs`, `ServiceCollectionExtensions.AddRecipeShareCors`): конфігурується через `Cors:AllowedOrigins` (тільки явні HTTP/HTTPS origin-адреси; wildcard `*` блокується валідацією опцій на старті). За замовчуванням список порожній (fail-closed), оскільки `wwwroot` працює same-origin; за наявності `AllowedOrigins` дозволяються `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS` і заголовки `Authorization`, `Content-Type`, `X-XSRF-TOKEN`.
+   - **HTTPS та HSTS**: у середовищах поза `Development` та `Testing` увімкнено `UseHsts()` (`MaxAge = 365 днів`, `IncludeSubDomains = true`) і `UseHttpsRedirection()`.
+   - **Заголовки безпеки** (`Api/Middleware/SecurityHeadersMiddleware.cs`): на всі відповіді встановлюються `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Permitted-Cross-Domain-Policies: none`, `Permissions-Policy: geolocation=(), camera=(), microphone=()` та контекстна політика `Content-Security-Policy` (`default-src 'none'; frame-ancestors 'none'` для API; обмежена CSP для SPA та Swagger у `Development`).
+
+---
+
+### Етап 7. Зовнішня автентифікація (OAuth), керування секретами та валідація
+
+1. **Вхід через зовнішнього провайдера (OAuth 2.0 Authorization Code Flow + PKCE)**
+   - `ExternalAuthController` (`/auth/external/{provider}/login` і `/auth/external/{provider}/callback`), `ExternalAuthService`, `OAuthProviderClient` і сутність `ExternalLogin` (`Migrations/20261209132340_AddExternalLogins.cs`):
+     - `GET /auth/external/{provider}/login` генерує одноразовий `state` (зберігається в `IMemoryCache` на 5 хв) та PKCE-пару (`code_verifier` / `code_challenge` за `S256`) і перенаправляє (`302 Found`) на `AuthorizationEndpoint` провайдера (підтримуються Google / OIDC та GitHub, включно з `EmailsEndpoint`).
+     - `GET /auth/external/{provider}/callback` валідує та негайно видаляє `state` (захист від replay та login CSRF), обмінює `code` + `code_verifier` через `TokenEndpoint`, перевіряє підтверджений email, знаходить або створює `User` з роллю `Member` і маркером `!EXTERNAL_AUTH_ONLY!` та повертає пару `TokenResponse`.
+   - Налаштування провайдера винесено в конфігурацію (`OAuth:Providers:<Provider>:*`, наприклад `GitHub` або `Google`):
+     - `OAuth__Providers__GitHub__Enabled=true`, `ClientId`, `ClientSecret`, `AuthorizationEndpoint`, `TokenEndpoint`, `UserInfoEndpoint`, `EmailsEndpoint`, `Scopes`.
+
+2. **Керування секретами та їх ротація**
+   - Усі чутливі ключі (`ConnectionStrings:DefaultConnection`, `Geoapify:ApiKey`, `Jwt:Secret`, `Jwt:PreviousSecrets`, `OAuth:Providers:*:ClientSecret`) зберігаються виключно в `user-secrets` (локально) або змінних оточення (production/CI) та проходять перевірку на старті (`ValidateOnStart()`).
+   - **Ротація ключа підпису JWT**: `JwtOptions.PreviousSecrets` дозволяє задавати попередні ключі підпису на перехідний період. `JwtTokenService.CreateSigningKey` обчислює `KeyId` і підписує нові access-токени актуальним `Jwt:Secret`, а `JwtBearer` через `IssuerSigningKeys` приймає як новий ключ, так і ключі з `PreviousSecrets`, доки не закінчиться строк життя старих access-токенів (`Jwt:ExpiryMinutes`, 15 хв).
+
+3. **Обмеження розміру запитів/файлів, захист від mass assignment та безпечна обробка помилок**
+   - **Обмеження розміру**: `RequestBodySizeMiddleware` (`Options/RequestLimitsOptions.cs`) обмежує не-multipart запити значенням `RequestLimits:MaxJsonBodyBytes` (за замовчуванням 1 МБ) із відповіддю `413 Payload Too Large` (`application/problem+json`), а `FormOptions.MultipartBodyLengthLimit` і `CoverImageUploadValidator` обмежують завантаження обкладинок параметром `FileStorage:MaxFileSizeMb` (5 МБ).
+   - **Захист від mass assignment**: контролери приймають лише спеціалізовані DTO (`RegisterRequest`, `CreateRecipeRequest`, `UpdateRecipeRequest` тощо), а не EF-сутності; службові поля (`Id`, `AuthorId`, `Roles`, `CreatedAt`) задаються лише на сервері.
+   - **Безпечна обробка помилок**: `ExceptionHandlingMiddleware` приховує деталі винятків і stack trace при `500 Internal Server Error` (клієнт отримує лише узагальнений RFC 7807 `ProblemDetails` із `traceId`), а `JwtBearerOptions.IncludeErrorDetails` вимкнено (`false`).
+   - **Чек-лист захищеності**:
+     - [x] Секрети винесено з коду (`user-secrets` / env) з `ValidateOnStart()`; реалізовано безшовну ротацію `Jwt:Secret` через `Jwt:PreviousSecrets`.
+     - [x] Усі вхідні дані валідуються (`DataAnnotations`, `PasswordAttribute`, `CoverImageUploadValidator`) та захищені від mass assignment.
+     - [x] Обмежено розмір JSON-тіла (`MaxJsonBodyBytes`) і завантажуваних файлів (`MaxFileSizeMb` + перевірка сигнатур PNG/JPEG).
+     - [x] Налаштовано CORS без wildcard, HTTPS redirection, HSTS, security headers із CSP та CSRF-захист для cookie-сесій (і обґрунтування для stateless JWT).
+     - [x] Працюють RBAC + `Authority` + перевірка власника ресурсу (`401` / `403`) та OAuth 2.0 Authorization Code Flow + PKCE + одноразовий `state`.
